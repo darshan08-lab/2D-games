@@ -1,8 +1,44 @@
 import { Entity } from './Entity.js';
 
+function applyResourceNodeMixin(entity, spec) {
+  entity.isResourceNode = true;
+  entity.resourceLabel = spec.resourceLabel;
+  entity.label = spec.resourceLabel;
+  entity.requiredTool = spec.requiredTool ?? null;
+  entity.gatherAction = spec.gatherAction ?? 'forage';
+  entity.gatherDuration = spec.gatherDuration ?? 0.55;
+  entity.interactRadius = spec.interactRadius ?? 22;
+  entity.yields = { ...spec.yields };
+  entity.burstColor = spec.burstColor ?? '#eaf2fb';
+  entity.respawnDuration = spec.respawnDuration ?? 20;
+  entity.respawnTimer = 0;
+  entity.depleted = false;
+  entity.hitShakeTimer = 0;
+
+  entity.harvest = function harvest() {
+    if (this.depleted) return {};
+    this.depleted = true;
+    this.respawnTimer = this.respawnDuration;
+    this.hitShakeTimer = 0.22;
+    return { ...this.yields };
+  };
+
+  entity.updateResourceState = function updateResourceState(dt) {
+    if (this.hitShakeTimer > 0) {
+      this.hitShakeTimer = Math.max(0, this.hitShakeTimer - dt);
+    }
+    if (this.depleted) {
+      this.respawnTimer = Math.max(0, this.respawnTimer - dt);
+      if (this.respawnTimer === 0) {
+        this.depleted = false;
+      }
+    }
+  };
+}
+
 /**
- * Top-down wilderness tree with multiple species variants ('pine', 'oak', 'dead'),
- * wind-swaying canopy, and solid trunk collider.
+ * Top-down wilderness tree with species variants ('pine', 'oak', 'dead'),
+ * choppable for Wood with a Hatchet, leaving a respawning stump when depleted.
  */
 export class TreeProp extends Entity {
   /**
@@ -18,7 +54,7 @@ export class TreeProp extends Entity {
       width: 72 * scale,
       height: 72 * scale,
       zIndex: 14,
-      tags: ['obstacle', 'tree'],
+      tags: ['obstacle', 'tree', 'resource'],
     });
     this.scale = scale;
     this.variant = variant;
@@ -30,6 +66,19 @@ export class TreeProp extends Entity {
       radius: (variant === 'dead' ? 12 : 16) * scale,
       kind: 'tree',
     };
+
+    const label =
+      variant === 'oak' ? 'Oak Tree' : variant === 'dead' ? 'Deadwood' : 'Pine Tree';
+    applyResourceNodeMixin(this, {
+      resourceLabel: label,
+      requiredTool: 'axe',
+      gatherAction: 'chop',
+      gatherDuration: 0.72,
+      interactRadius: 24 * scale,
+      yields: { wood: variant === 'dead' ? 2 : 3 },
+      burstColor: '#c98b55',
+      respawnDuration: 28,
+    });
   }
 
   getRenderBounds() {
@@ -44,9 +93,33 @@ export class TreeProp extends Entity {
   render(ctx) {
     const s = this.scale;
     const sway = Math.sin(this.swayPhase) * 3.2 * s;
+    const shakeX = this.hitShakeTimer > 0 ? Math.sin(this.hitShakeTimer * 55) * 3 : 0;
 
     ctx.save();
-    ctx.translate(this.x, this.y);
+    ctx.translate(this.x + shakeX, this.y);
+
+    if (this.depleted) {
+      // Chopped tree stump
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(3 * s, 4 * s, 14 * s, 10 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#4e3727';
+      ctx.strokeStyle = '#7c593e';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 12 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#b48257';
+      ctx.beginPath();
+      ctx.arc(0, 0, 7 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
 
     // Top-down cast shadow
     ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
@@ -60,7 +133,6 @@ export class TreeProp extends Entity {
       return;
     }
 
-    // Trunk base
     ctx.fillStyle = '#3a291f';
     ctx.beginPath();
     ctx.arc(0, 0, 9 * s, 0, Math.PI * 2);
@@ -134,7 +206,7 @@ export class TreeProp extends Entity {
 }
 
 /**
- * Top-down wild bush / bramble thicket with soft circular collision.
+ * Top-down wild bush / bramble thicket yielding Leaves and Berries (or Fiber).
  */
 export class BushProp extends Entity {
   /**
@@ -150,7 +222,7 @@ export class BushProp extends Entity {
       width: radius * 2,
       height: radius * 2,
       zIndex: 11,
-      tags: ['obstacle', 'bush'],
+      tags: ['obstacle', 'bush', 'resource'],
     });
     this.radius = radius;
     this.variant = variant;
@@ -162,6 +234,30 @@ export class BushProp extends Entity {
       radius: radius * 0.72,
       kind: 'bush',
     };
+
+    const yields =
+      variant === 'berry'
+        ? { berries: 2, leaves: 1 }
+        : variant === 'fern'
+          ? { leaves: 2, fiber: 1 }
+          : { leaves: 2 };
+    const label =
+      variant === 'berry'
+        ? 'Berry Bush'
+        : variant === 'fern'
+          ? 'Fern Bush'
+          : 'Bramble Bush';
+
+    applyResourceNodeMixin(this, {
+      resourceLabel: label,
+      requiredTool: null,
+      gatherAction: 'forage',
+      gatherDuration: 0.48,
+      interactRadius: radius + 6,
+      yields,
+      burstColor: variant === 'berry' ? '#e06377' : '#65b87a',
+      respawnDuration: 18,
+    });
   }
 
   getRenderBounds() {
@@ -179,6 +275,22 @@ export class BushProp extends Entity {
 
     ctx.save();
     ctx.translate(this.x, this.y);
+
+    if (this.depleted) {
+      // Stripped twig base while regrowing
+      ctx.strokeStyle = '#4e3f32';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.5, 4);
+      ctx.lineTo(r * 0.4, -5);
+      ctx.moveTo(r * 0.45, 5);
+      ctx.lineTo(-r * 0.3, -6);
+      ctx.moveTo(0, 6);
+      ctx.lineTo(1, -7);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
 
     ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
     ctx.beginPath();
@@ -209,7 +321,7 @@ export class BushProp extends Entity {
     ctx.fill();
 
     if (this.variant === 'berry') {
-      ctx.fillStyle = '#c95c68';
+      ctx.fillStyle = '#e06377';
       for (const [bx, by] of [
         [-5, -4],
         [6, -1],
@@ -217,7 +329,7 @@ export class BushProp extends Entity {
         [4, 5],
       ]) {
         ctx.beginPath();
-        ctx.arc(bx + sway, by, 2.2, 0, Math.PI * 2);
+        ctx.arc(bx + sway, by, 2.4, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -227,7 +339,7 @@ export class BushProp extends Entity {
 }
 
 /**
- * Top-down rock / boulder obstacle with slate, mossy, and cluster variants.
+ * Top-down rock / boulder node mineable for Stone with a Pickaxe.
  */
 export class RockProp extends Entity {
   /**
@@ -237,7 +349,14 @@ export class RockProp extends Entity {
    * @param {'slate' | 'mossy' | 'cluster'} [variant='slate']
    */
   constructor(x, y, radius = 24, variant = 'slate') {
-    super({ x, y, width: radius * 2, height: radius * 2, zIndex: 9, tags: ['obstacle', 'rock'] });
+    super({
+      x,
+      y,
+      width: radius * 2,
+      height: radius * 2,
+      zIndex: 9,
+      tags: ['obstacle', 'rock', 'resource'],
+    });
     this.radius = radius;
     this.variant = variant;
     this.collider = {
@@ -247,6 +366,17 @@ export class RockProp extends Entity {
       radius: radius * 0.9,
       kind: 'rock',
     };
+
+    applyResourceNodeMixin(this, {
+      resourceLabel: variant === 'cluster' ? 'Stone Outcrop' : 'Boulder',
+      requiredTool: 'pickaxe',
+      gatherAction: 'mine',
+      gatherDuration: 0.78,
+      interactRadius: radius + 6,
+      yields: { stone: variant === 'cluster' ? 3 : 2 },
+      burstColor: '#9fb0c2',
+      respawnDuration: 34,
+    });
   }
 
   getRenderBounds() {
@@ -256,8 +386,25 @@ export class RockProp extends Entity {
 
   render(ctx) {
     const r = this.radius;
+    const shakeX = this.hitShakeTimer > 0 ? Math.sin(this.hitShakeTimer * 55) * 2.5 : 0;
     ctx.save();
-    ctx.translate(this.x, this.y);
+    ctx.translate(this.x + shakeX, this.y);
+
+    if (this.depleted) {
+      // Quarried rubble pile
+      ctx.fillStyle = '#2d3742';
+      for (const [rx, ry, rr] of [
+        [-r * 0.35, 2, r * 0.34],
+        [r * 0.28, -3, r * 0.3],
+        [0, r * 0.25, r * 0.26],
+      ]) {
+        ctx.beginPath();
+        ctx.arc(rx, ry, rr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      return;
+    }
 
     ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
     ctx.beginPath();
@@ -279,7 +426,6 @@ export class RockProp extends Entity {
     ctx.fill();
     ctx.stroke();
 
-    // Faceted highlight
     ctx.fillStyle = 'rgba(182, 206, 232, 0.14)';
     ctx.beginPath();
     ctx.moveTo(-r * 0.5, -r * 0.45);
@@ -303,6 +449,117 @@ export class RockProp extends Entity {
     }
 
     ctx.restore();
+  }
+}
+
+/**
+ * Walkable wild flax / tall reed clump harvested by hand for Plant Fibers.
+ */
+export class FiberPatchProp extends Entity {
+  /**
+   * @param {number} x
+   * @param {number} y
+   */
+  constructor(x, y) {
+    super({
+      x,
+      y,
+      width: 34,
+      height: 34,
+      zIndex: 6,
+      tags: ['fiber', 'resource'],
+    });
+    this.swayPhase = (x * 0.03 + y * 0.02) % (Math.PI * 2);
+
+    applyResourceNodeMixin(this, {
+      resourceLabel: 'Wild Reeds',
+      requiredTool: null,
+      gatherAction: 'forage',
+      gatherDuration: 0.44,
+      interactRadius: 16,
+      yields: { fiber: 3 },
+      burstColor: '#b8c474',
+      respawnDuration: 16,
+    });
+  }
+
+  getRenderBounds() {
+    return { x: this.x - 24, y: this.y - 24, width: 48, height: 48 };
+  }
+
+  update(dt) {
+    this.swayPhase += dt * 3.4;
+  }
+
+  render(ctx) {
+    const sway = Math.sin(this.swayPhase) * 2.4;
+    ctx.save();
+    ctx.translate(this.x, this.y);
+
+    if (this.depleted) {
+      ctx.strokeStyle = '#5f6940';
+      ctx.lineWidth = 2;
+      for (let i = -8; i <= 8; i += 5) {
+        ctx.beginPath();
+        ctx.moveTo(i, 4);
+        ctx.lineTo(i + 1, -2);
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
+
+    ctx.strokeStyle = '#8fa354';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 2.2;
+    const blades = [
+      [-10, 6, -13 + sway, -11],
+      [-4, 7, -5 + sway, -15],
+      [2, 7, 3 + sway, -14],
+      [8, 6, 12 + sway, -10],
+    ];
+    for (const [x1, y1, x2, y2] of blades) {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+
+    // Golden-tan seed tips
+    ctx.fillStyle = '#c8d17b';
+    for (const [, , x2, y2] of blades) {
+      ctx.beginPath();
+      ctx.arc(x2, y2, 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+}
+
+/**
+ * Interactive pond shoreline water-collection point.
+ */
+export class WaterSourceNode {
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {string} [label='Pond Water']
+   */
+  constructor(x, y, label = 'Pond Water') {
+    this.id = `water:${Math.round(x)}:${Math.round(y)}`;
+    this.x = x;
+    this.y = y;
+    applyResourceNodeMixin(this, {
+      resourceLabel: label,
+      requiredTool: null,
+      gatherAction: 'water',
+      gatherDuration: 0.5,
+      interactRadius: 24,
+      yields: { water: 2 },
+      burstColor: '#6ec6ff',
+      respawnDuration: 5,
+    });
   }
 }
 
@@ -333,12 +590,19 @@ export class PondEntity extends Entity {
       phase: idx * 0.28,
     }));
 
-    // Colliders keeping the player out of deep pond water while allowing muddy bank walking
     const innerR = Math.min(rx, ry) * 0.68;
     const spread = Math.max(0, (rx - innerR) * 0.58);
     this.colliders = [
       { type: 'circle', x: x - spread, y, radius: innerR, kind: 'pond' },
       { type: 'circle', x: x + spread, y, radius: innerR, kind: 'pond' },
+    ];
+
+    // Accessible shoreline water collection nodes around North, South, West, East edges
+    this.waterNodes = [
+      new WaterSourceNode(x, y - ry * 0.85, 'Pond Water'),
+      new WaterSourceNode(x, y + ry * 0.85, 'Pond Water'),
+      new WaterSourceNode(x - rx * 0.86, y, 'Pond Water'),
+      new WaterSourceNode(x + rx * 0.86, y, 'Pond Water'),
     ];
   }
 
@@ -361,25 +625,21 @@ export class PondEntity extends Entity {
     ctx.save();
     ctx.translate(this.x, this.y);
 
-    // Muddy shoreline bank
     ctx.fillStyle = '#25211b';
     ctx.beginPath();
     ctx.ellipse(0, 0, this.rx + 18, this.ry + 15, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Shallow water rim
     ctx.fillStyle = '#18374b';
     ctx.beginPath();
     ctx.ellipse(0, 0, this.rx, this.ry, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Deep water core
     ctx.fillStyle = '#0f2536';
     ctx.beginPath();
     ctx.ellipse(4, 3, this.rx * 0.72, this.ry * 0.68, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Subtle raindrop water ripples
     ctx.lineWidth = 1.2;
     for (const rp of this.ripples) {
       const alpha = (1 - rp.phase) * 0.35;
@@ -389,7 +649,6 @@ export class PondEntity extends Entity {
       ctx.stroke();
     }
 
-    // Shoreline reeds
     ctx.strokeStyle = '#355c42';
     ctx.lineWidth = 2;
     for (const [rxp, ryp] of [
@@ -512,7 +771,6 @@ export class AbandonedProp extends Entity {
       ctx.roundRect(-54, -26, 108, 52, 8);
       ctx.fill();
       ctx.stroke();
-      // Broken windshield & roof
       ctx.fillStyle = '#20262c';
       ctx.fillRect(-26, -19, 48, 38);
       ctx.fillStyle = '#4e392d';
@@ -544,17 +802,6 @@ export class AbandonedProp extends Entity {
  * Solid exterior outbuilding or ruined wall segment with AABB collider.
  */
 export class BuildingBlock extends Entity {
-  /**
-   * @param {object} options
-   * @param {number} options.x
-   * @param {number} options.y
-   * @param {number} options.width
-   * @param {number} options.height
-   * @param {string} [options.label='']
-   * @param {string} [options.fill='#222d3b']
-   * @param {string} [options.stroke='#445973']
-   * @param {number} [options.zIndex=8]
-   */
   constructor(options) {
     super({
       x: options.x,

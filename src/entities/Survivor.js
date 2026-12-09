@@ -67,15 +67,56 @@ export class Survivor extends Entity {
     this.facing = 'down';
     this.facingVector = { x: 0, y: 1 };
 
-    /** @type {'idle' | 'walk' | 'run'} */
+    /** @type {'idle' | 'walk' | 'run' | 'chop' | 'mine' | 'forage' | 'water'} */
     this.animState = 'idle';
     this.animPhase = 0;
     this.idlePhase = 0;
     this.isMoving = false;
     this.isSprinting = false;
+    this.equippedToolId = 'hands';
+
+    this.gatherState = {
+      active: false,
+      actionType: 'forage',
+      timer: 0,
+      duration: 0.55,
+    };
 
     this._footstepTimer = 0;
     this._dustPuffs = [];
+  }
+
+  /**
+   * Begins a directional gathering/chopping/mining animation toward a target node.
+   * @param {{ x: number, y: number }} target
+   * @param {'chop' | 'mine' | 'forage' | 'water'} [actionType='forage']
+   * @param {number} [duration=0.55]
+   */
+  startGatherAnimation(target, actionType = 'forage', duration = 0.55) {
+    if (target) {
+      const dx = target.x - this.x;
+      const dy = target.y - this.y;
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        this.facing = dx >= 0 ? 'right' : 'left';
+        this.facingVector = { x: Math.sign(dx) || 1, y: 0 };
+      } else {
+        this.facing = dy >= 0 ? 'down' : 'up';
+        this.facingVector = { x: 0, y: Math.sign(dy) || 1 };
+      }
+    }
+
+    this.gatherState.active = true;
+    this.gatherState.actionType = actionType;
+    this.gatherState.timer = 0;
+    this.gatherState.duration = duration;
+  }
+
+  /**
+   * Stops any active gathering animation cleanly.
+   */
+  stopGatherAnimation() {
+    this.gatherState.active = false;
+    this.gatherState.timer = 0;
   }
 
   /**
@@ -87,19 +128,24 @@ export class Survivor extends Entity {
   }
 
   /**
-   * Finds the closest interactable within this.interactionRange.
-   * @param {Array<{ x: number, y: number, interactRadius?: number }>} interactables
+   * Finds the closest interactable within this.interactionRange, prioritizing non-depleted nodes.
+   * @param {Array<{ x: number, y: number, interactRadius?: number, depleted?: boolean }>} interactables
    */
   findNearestInteractable(interactables = []) {
     let best = null;
+    let bestScore = Infinity;
     let bestDist = Infinity;
 
     for (const item of interactables) {
       const dist = Math.hypot(item.x - this.x, item.y - this.y);
       const effectiveRange = this.interactionRange + (item.interactRadius ?? 0);
-      if (dist <= effectiveRange && dist < bestDist) {
-        best = item;
-        bestDist = dist;
+      if (dist <= effectiveRange) {
+        const score = dist + (item.depleted ? 45 : 0);
+        if (score < bestScore) {
+          best = item;
+          bestScore = score;
+          bestDist = dist;
+        }
       }
     }
 
@@ -109,6 +155,14 @@ export class Survivor extends Entity {
   update(dt, context = {}) {
     const input = context.input;
     if (!input) return;
+
+    if (context.inventory?.equippedTool?.id) {
+      this.equippedToolId = context.inventory.equippedTool.id;
+    }
+
+    if (this.gatherState.active) {
+      this.gatherState.timer += dt;
+    }
 
     const move = input.getMovementVector();
     const inputMag = Math.min(1, Math.hypot(move.x, move.y));
@@ -201,7 +255,9 @@ export class Survivor extends Entity {
     const speed = Math.hypot(this.vx, this.vy);
     this.isMoving = speed > 14;
 
-    if (!this.isMoving) {
+    if (this.gatherState.active && !this.isMoving) {
+      this.animState = this.gatherState.actionType;
+    } else if (!this.isMoving) {
       this.animState = 'idle';
       this.idlePhase += dt * 2.6;
       this.animPhase = 0;
@@ -237,11 +293,15 @@ export class Survivor extends Entity {
           : input.wasKeyPressed('KeyE');
 
       if (interactTriggered && this.nearestInteractable) {
-        this.nearestInteractable.onInteract?.(this, context);
-        context.events?.emit('player:interact', {
-          player: this,
-          target: this.nearestInteractable,
-        });
+        if (this.nearestInteractable.isResourceNode && context.gathering) {
+          context.gathering.tryStartGather(this, this.nearestInteractable);
+        } else {
+          this.nearestInteractable.onInteract?.(this, context);
+          context.events?.emit('player:interact', {
+            player: this,
+            target: this.nearestInteractable,
+          });
+        }
       }
     }
   }
@@ -376,6 +436,71 @@ export class Survivor extends Entity {
     ctx.beginPath();
     ctx.arc(lanternX, lanternY, 3.6, 0, Math.PI * 2);
     ctx.fill();
+
+    // Render equipped tool / active gathering swing
+    this._renderEquippedTool(ctx, bounce, leanX);
+  }
+
+  _renderEquippedTool(ctx, bounce, leanX) {
+    const toolId = this.equippedToolId;
+    const isGathering = this.gatherState.active;
+    const swing = isGathering
+      ? Math.sin(this.gatherState.timer * 18) * 0.95
+      : 0;
+
+    const dirAngle =
+      this.facing === 'right'
+        ? 0
+        : this.facing === 'down'
+          ? Math.PI / 2
+          : this.facing === 'left'
+            ? Math.PI
+            : -Math.PI / 2;
+
+    if (toolId === 'hands' && !isGathering) return;
+
+    ctx.save();
+    ctx.translate(leanX, bounce);
+    ctx.rotate(dirAngle + swing);
+
+    if (toolId === 'axe' || this.gatherState.actionType === 'chop') {
+      // Hatchet handle & steel head
+      ctx.strokeStyle = '#9c6e44';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(8, 6);
+      ctx.lineTo(24, -2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#b9c8d8';
+      ctx.fillRect(20, -7, 6, 9);
+    } else if (toolId === 'pickaxe' || this.gatherState.actionType === 'mine') {
+      // Pickaxe shaft & curved head
+      ctx.strokeStyle = '#8b623d';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(8, 6);
+      ctx.lineTo(25, -2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#a8bacd';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(21, -10);
+      ctx.quadraticCurveTo(28, -2, 22, 6);
+      ctx.stroke();
+    } else if (isGathering) {
+      // Hand foraging / scooping reach
+      const reach = 14 + Math.abs(Math.sin(this.gatherState.timer * 12)) * 6;
+      ctx.fillStyle =
+        this.gatherState.actionType === 'water' ? '#6ec6ff' : '#dce7f3';
+      ctx.beginPath();
+      ctx.arc(reach, -4, 3, 0, Math.PI * 2);
+      ctx.arc(reach, 4, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
   }
 
   _renderHeadDetail(ctx, bounce, leanX) {

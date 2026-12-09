@@ -3,11 +3,13 @@ import { EntityManager } from '../systems/EntityManager.js';
 import { WeatherParticle } from '../entities/WeatherParticle.js';
 import { Survivor } from '../entities/Survivor.js';
 import { WildernessWorld } from '../world/WildernessWorld.js';
+import { InventorySystem } from '../systems/InventorySystem.js';
+import { GatheringSystem } from '../systems/GatheringSystem.js';
 
 /**
  * Interactive Storm Shelter scene featuring a 3200x2200 wilderness world,
- * cached ground terrain, frustum-culled props, open building areas,
- * exploration interactables, and a live minimap.
+ * resource gathering (wood, stone, leaves, berries, fibers, water), tool switching,
+ * respawning nodes, mobile + desktop interaction, and live minimap.
  */
 export class ShelterScene extends BaseScene {
   constructor() {
@@ -15,6 +17,8 @@ export class ShelterScene extends BaseScene {
     this.entities = new EntityManager();
     this.world = null;
     this.player = null;
+    this.inventory = null;
+    this.gathering = null;
     this.colliders = [];
     this.interactables = [];
 
@@ -33,6 +37,8 @@ export class ShelterScene extends BaseScene {
       width: 800,
       height: 380,
     };
+
+    this._hotbarSlotRects = [];
   }
 
   onEnter(_params, context) {
@@ -47,12 +53,16 @@ export class ShelterScene extends BaseScene {
     const worldBounds = context.config.worldBounds;
     const playerCfg = context.config.player;
 
+    this.inventory = new InventorySystem(context.events, context.config.tools);
+    this.gathering = new GatheringSystem(this.inventory, context.events);
+
     this.world = new WildernessWorld(worldBounds);
     const built = this.world.populate(this.entities);
     this.colliders = built.colliders;
     this.shelterBounds = built.shelterBounds;
 
-    this._buildInteractables();
+    this._buildInteractables(built.resourceNodes);
+    this.gathering.setNodes(built.resourceNodes);
 
     for (let i = 0; i < context.config.rainCount + 40; i += 1) {
       const drop = new WeatherParticle(
@@ -91,6 +101,9 @@ export class ShelterScene extends BaseScene {
     this.entities.clear();
     this.colliders = [];
     this.interactables = [];
+    this.gathering?.cancelActiveTask();
+    this.gathering = null;
+    this.inventory = null;
     this.world = null;
     this.player = null;
     if (context.loop.isPaused) {
@@ -124,6 +137,21 @@ export class ShelterScene extends BaseScene {
       camera.shake(10, 0.4);
     }
 
+    // Tool switching via number keys 1 / 2 / 3
+    if (this.inventory) {
+      for (let i = 0; i < this.inventory.tools.length; i += 1) {
+        if (input.wasKeyPressed(this.inventory.tools[i].keyCode)) {
+          const tool = this.inventory.equipTool(i);
+          this._showToast(`Equipped: ${tool.name}`);
+        }
+      }
+    }
+
+    // Pointer click/tap on Tool Hotbar or nearest in-range node/station
+    if (input.pointer.wasPressed) {
+      this._handlePointerClick(input.pointer.x, input.pointer.y, context);
+    }
+
     if (this.toastTimer > 0) {
       this.toastTimer = Math.max(0, this.toastTimer - dt);
     }
@@ -133,7 +161,14 @@ export class ShelterScene extends BaseScene {
       this.stormFlash = Math.max(0, this.stormFlash - dt * 1.2);
     }
 
-    this.entities.update(dt, { ...context, interactables: this.interactables });
+    this.entities.update(dt, {
+      ...context,
+      interactables: this.interactables,
+      inventory: this.inventory,
+      gathering: this.gathering,
+    });
+
+    this.gathering?.update(dt, context);
 
     const lookTarget = {
       x: this.player.x + this.player.vx * 0.16,
@@ -170,6 +205,7 @@ export class ShelterScene extends BaseScene {
     }
 
     this.entities.render(ctx, context);
+    this.gathering?.renderWorldFeedback(ctx);
     this._renderInteractionPrompt(ctx, palette);
 
     ctx.restore();
@@ -179,8 +215,9 @@ export class ShelterScene extends BaseScene {
       ctx.fillRect(0, 0, w, h);
     }
 
-    // Screen-space HUD, minimap & virtual touch controls
+    // Screen-space HUD, hotbar, minimap & virtual touch controls
     this._renderHud(ctx, w, h, palette, context);
+    this._renderToolHotbar(ctx, w, h, palette);
     this._renderMinimap(ctx, w, palette, context);
 
     context.input.joystick.render(ctx, {
@@ -197,7 +234,37 @@ export class ShelterScene extends BaseScene {
     }
   }
 
-  _buildInteractables() {
+  _handlePointerClick(lx, ly, context) {
+    // 1. Check tool hotbar click/tap
+    for (let i = 0; i < this._hotbarSlotRects.length; i += 1) {
+      const slot = this._hotbarSlotRects[i];
+      if (lx >= slot.x && lx <= slot.x + slot.w && ly >= slot.y && ly <= slot.y + slot.h) {
+        const tool = this.inventory?.equipTool(i);
+        if (tool) this._showToast(`Equipped: ${tool.name}`);
+        return;
+      }
+    }
+
+    // 2. Check click/tap on highlighted in-range interactable or resource node
+    const target = this.player?.nearestInteractable;
+    if (!target) return;
+
+    const worldPt = context.camera.screenToWorld(lx, ly);
+    const clickDist = Math.hypot(worldPt.x - target.x, worldPt.y - target.y);
+    if (clickDist <= Math.max(48, (target.interactRadius ?? 24) + 28)) {
+      if (target.isResourceNode && this.gathering) {
+        this.gathering.tryStartGather(this.player, target);
+      } else {
+        target.onInteract?.(this.player, context);
+        context.events?.emit('player:interact', {
+          player: this.player,
+          target,
+        });
+      }
+    }
+  }
+
+  _buildInteractables(resourceNodes = []) {
     const b = this.shelterBounds;
     const rc = this.world.rangerCabinBounds;
     const fg = this.world.fuelGarageBounds;
@@ -272,12 +339,13 @@ export class ShelterScene extends BaseScene {
           );
         },
       },
+      ...resourceNodes,
     ];
   }
 
   _showToast(message) {
     this.toastText = message;
-    this.toastTimer = 2.8;
+    this.toastTimer = 2.6;
   }
 
   _renderRelayBeacon(ctx, palette) {
@@ -309,7 +377,6 @@ export class ShelterScene extends BaseScene {
   _renderShelterInterior(ctx, palette) {
     const b = this.shelterBounds;
 
-    // Floor deck
     ctx.fillStyle = palette.shelterFloor;
     ctx.fillRect(b.x, b.y, b.width, b.height);
 
@@ -322,7 +389,6 @@ export class ShelterScene extends BaseScene {
       ctx.stroke();
     }
 
-    // Reinforced shelter wall segments
     ctx.fillStyle = palette.shelterHull;
     ctx.strokeStyle = palette.shelterTrim;
     ctx.lineWidth = 2;
@@ -340,7 +406,6 @@ export class ShelterScene extends BaseScene {
       }
     }
 
-    // Generator glow & unit
     const genGlow = (this.generatorOverdrive ? 0.34 : 0.2) + Math.sin(this.generatorPhase) * 0.06;
     const rad = ctx.createRadialGradient(b.x + 110, b.y + 95, 8, b.x + 110, b.y + 95, 165);
     rad.addColorStop(0, `rgba(246, 179, 82, ${genGlow.toFixed(2)})`);
@@ -356,7 +421,6 @@ export class ShelterScene extends BaseScene {
     ctx.fillStyle = palette.warmLantern;
     ctx.fillRect(b.x + 72, b.y + 82, 22, 10);
 
-    // Radio console
     ctx.fillStyle = '#253445';
     ctx.strokeStyle = '#58789c';
     ctx.fillRect(b.x + 345, b.y + 52, 110, 52);
@@ -364,7 +428,6 @@ export class ShelterScene extends BaseScene {
     ctx.fillStyle = palette.accentCyan;
     ctx.fillRect(b.x + 362, b.y + 68, 28, 10);
 
-    // Supply crates
     ctx.fillStyle = '#334252';
     ctx.strokeStyle = '#53687e';
     ctx.fillRect(b.x + b.width - 178, b.y + 66, 56, 54);
@@ -372,7 +435,6 @@ export class ShelterScene extends BaseScene {
     ctx.fillRect(b.x + b.width - 114, b.y + 72, 54, 48);
     ctx.strokeRect(b.x + b.width - 114, b.y + 72, 54, 48);
 
-    // Station labels
     ctx.fillStyle = 'rgba(229, 237, 247, 0.55)';
     ctx.font = '600 11px Consolas, monospace';
     ctx.fillText('GENERATOR', b.x + 74, b.y + 146);
@@ -382,32 +444,61 @@ export class ShelterScene extends BaseScene {
 
   _renderInteractables(ctx, palette) {
     const active = this.player?.nearestInteractable;
-    for (const item of this.interactables) {
-      if (active === item) {
-        ctx.save();
-        ctx.strokeStyle = palette.success;
-        ctx.lineWidth = 2;
-        ctx.setLineDash([5, 4]);
-        ctx.beginPath();
-        ctx.arc(item.x, item.y, (item.interactRadius ?? 20) + 18, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
+    if (!active) return;
+
+    let ringColor = palette.success;
+    if (active.isResourceNode && this.gathering) {
+      const status = this.gathering.canGather(active);
+      if (status.reason === 'missing-tool') ringColor = palette.danger;
+      else if (status.reason === 'depleted') ringColor = palette.textMuted;
     }
+
+    ctx.save();
+    ctx.strokeStyle = ringColor;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.arc(active.x, active.y, (active.interactRadius ?? 20) + 12, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
   }
 
   _renderInteractionPrompt(ctx, palette) {
     const target = this.player?.nearestInteractable;
     if (!target) return;
+    if (this.gathering?.activeTask?.node === target) return;
+
+    let prompt = `[E] ${target.label}`;
+    let borderColor = palette.success;
+
+    if (target.isResourceNode && this.gathering) {
+      const check = this.gathering.canGather(target);
+      if (check.ok) {
+        const verb =
+          target.gatherAction === 'chop'
+            ? 'Chop'
+            : target.gatherAction === 'mine'
+              ? 'Mine'
+              : target.gatherAction === 'water'
+                ? 'Collect'
+                : 'Gather';
+        prompt = `[E] ${verb} ${target.resourceLabel}`;
+      } else if (check.reason === 'missing-tool') {
+        prompt = `${target.resourceLabel} (Need ${check.requiredToolName})`;
+        borderColor = palette.danger;
+      } else if (check.reason === 'depleted') {
+        prompt = `${target.resourceLabel} (${Math.ceil(target.respawnTimer)}s)`;
+        borderColor = palette.textMuted;
+      }
+    }
 
     ctx.save();
     ctx.textAlign = 'center';
-    const prompt = `[E] ${target.label}`;
     ctx.font = '600 12px "Segoe UI", system-ui, sans-serif';
     const boxW = ctx.measureText(prompt).width + 20;
 
-    ctx.fillStyle = 'rgba(8, 14, 22, 0.88)';
-    ctx.strokeStyle = palette.success;
+    ctx.fillStyle = 'rgba(8, 14, 22, 0.9)';
+    ctx.strokeStyle = borderColor;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.roundRect(target.x - boxW / 2, target.y - 54, boxW, 24, 5);
@@ -459,12 +550,12 @@ export class ShelterScene extends BaseScene {
 
     ctx.save();
 
-    // Top-left status & stamina panel
-    ctx.fillStyle = 'rgba(10, 16, 26, 0.82)';
+    // Top-left status, stamina & resource bag panel
+    ctx.fillStyle = 'rgba(10, 16, 26, 0.84)';
     ctx.strokeStyle = 'rgba(110, 198, 255, 0.28)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(18, 18, 344, 112, 8);
+    ctx.roundRect(18, 18, 356, 164, 8);
     ctx.fill();
     ctx.stroke();
 
@@ -484,12 +575,12 @@ export class ShelterScene extends BaseScene {
         ? `STAMINA EXHAUSTED (${Math.round(player.stamina)}%)`
         : `STAMINA ${Math.round(staminaPct * 100)}%`,
       34,
-      86
+      84
     );
 
     ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
     ctx.beginPath();
-    ctx.roundRect(34, 96, 312, 12, 4);
+    ctx.roundRect(34, 92, 324, 11, 4);
     ctx.fill();
 
     ctx.fillStyle = player?.isExhausted
@@ -498,10 +589,31 @@ export class ShelterScene extends BaseScene {
         ? palette.warmLantern
         : palette.success;
     ctx.beginPath();
-    ctx.roundRect(34, 96, Math.max(0, 312 * staminaPct), 12, 4);
+    ctx.roundRect(34, 92, Math.max(0, 324 * staminaPct), 11, 4);
     ctx.fill();
 
-    // Interaction toast banner
+    // Resource inventory grid (2 rows x 3 cols)
+    if (this.inventory) {
+      const keys = Object.keys(context.config.resourceMeta);
+      ctx.font = '600 12px Consolas, monospace';
+      keys.forEach((key, idx) => {
+        const meta = context.config.resourceMeta[key];
+        const col = idx % 3;
+        const row = Math.floor(idx / 3);
+        const rx = 34 + col * 110;
+        const ry = 126 + row * 24;
+
+        ctx.fillStyle = meta.color;
+        ctx.beginPath();
+        ctx.arc(rx + 4, ry - 4, 4, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = palette.textPrimary;
+        ctx.fillText(`${meta.label}: ${this.inventory.getCount(key)}`, rx + 14, ry);
+      });
+    }
+
+    // Toast banner
     if (this.toastTimer > 0 && this.toastText) {
       const alpha = Math.min(1, this.toastTimer * 1.5);
       ctx.globalAlpha = alpha;
@@ -529,13 +641,49 @@ export class ShelterScene extends BaseScene {
     ctx.fill();
 
     ctx.fillStyle = palette.textMuted;
-    ctx.font = '400 13px "Segoe UI", system-ui, sans-serif';
+    ctx.font = '400 12.5px "Segoe UI", system-ui, sans-serif';
     ctx.fillText(
-      'Move: WASD / Arrows   |   Run: Shift   |   Interact: E   |   Touch UI: V   |   Debug: F3   |   Pause: P / Esc   |   Title: M',
+      'Move: WASD / Arrows   |   Run: Shift   |   Gather/Interact: E or Click   |   Tools: 1-3   |   Touch UI: V   |   Debug: F3   |   Pause: P',
       32,
       h - 26
     );
 
+    ctx.restore();
+  }
+
+  _renderToolHotbar(ctx, w, h, palette) {
+    if (!this.inventory) return;
+    const tools = this.inventory.tools;
+    const slotW = 104;
+    const slotH = 44;
+    const gap = 10;
+    const totalW = tools.length * slotW + (tools.length - 1) * gap;
+    const startX = (w - totalW) / 2;
+    const y = h - 102;
+
+    this._hotbarSlotRects = [];
+    ctx.save();
+    tools.forEach((tool, idx) => {
+      const x = startX + idx * (slotW + gap);
+      const active = idx === this.inventory.equippedIndex;
+      this._hotbarSlotRects.push({ x, y, w: slotW, h: slotH });
+
+      ctx.fillStyle = active ? 'rgba(34, 62, 92, 0.92)' : 'rgba(10, 16, 26, 0.84)';
+      ctx.strokeStyle = active ? palette.accentCyan : 'rgba(142, 165, 192, 0.35)';
+      ctx.lineWidth = active ? 2 : 1;
+      ctx.beginPath();
+      ctx.roundRect(x, y, slotW, slotH, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = active ? palette.accentCyan : palette.textMuted;
+      ctx.font = '700 11px Consolas, monospace';
+      ctx.fillText(`[${tool.key}]`, x + 10, y + 17);
+
+      ctx.fillStyle = palette.textPrimary;
+      ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(tool.name, x + 10, y + 34);
+    });
     ctx.restore();
   }
 
@@ -558,7 +706,6 @@ export class ShelterScene extends BaseScene {
     ctx.fill();
     ctx.stroke();
 
-    // Ponds
     ctx.fillStyle = 'rgba(42, 114, 156, 0.72)';
     for (const p of this.world.ponds) {
       ctx.beginPath();
@@ -566,7 +713,6 @@ export class ShelterScene extends BaseScene {
       ctx.fill();
     }
 
-    // Buildings & open ruins
     const buildings = [
       { rect: this.world.shelterBounds, color: '#4f7396' },
       { rect: this.world.rangerCabinBounds, color: '#705540' },
@@ -583,18 +729,16 @@ export class ShelterScene extends BaseScene {
       );
     }
 
-    // Camera viewport indicator
     const cam = context.camera;
     ctx.strokeStyle = 'rgba(234, 242, 251, 0.36)';
     ctx.lineWidth = 1;
     ctx.strokeRect(
       mx + cam.x * sx,
       my + cam.y * sy,
-      cam.viewportWidth * sx,
-      cam.viewportHeight * sy
+      (cam.viewportWidth / cam.zoom) * sx,
+      (cam.viewportHeight / cam.zoom) * sy
     );
 
-    // Player marker
     ctx.fillStyle = palette.warmLantern;
     ctx.beginPath();
     ctx.arc(mx + this.player.x * sx, my + this.player.y * sy, 3.2, 0, Math.PI * 2);
@@ -612,10 +756,10 @@ export class ShelterScene extends BaseScene {
     const lines = [
       `FPS: ${loop.fps} (${loop.frameTimeMs.toFixed(1)} ms) | Ticks: ${loop.tickCount} | Zone: ${zoneName}`,
       `Logical: ${context.config.logicalWidth}x${context.config.logicalHeight} | Backing: ${layout.backingWidth}x${layout.backingHeight} | DPR: ${layout.effectiveDpr}`,
-      `Player: (${Math.round(this.player.x)}, ${Math.round(this.player.y)}) | Vel: (${Math.round(this.player.vx)}, ${Math.round(this.player.vy)}) | Stamina: ${this.player.stamina.toFixed(1)}`,
+      `Player: (${Math.round(this.player.x)}, ${Math.round(this.player.y)}) | Tool: ${this.inventory?.equippedTool?.name ?? '--'} | Stamina: ${this.player.stamina.toFixed(1)}`,
       `Rendered/Total Entities: ${this.entities.lastRenderedCount}/${this.entities.count} | Colliders: ${this.colliders.length}`,
       `Camera: (${Math.round(camera.x)}, ${Math.round(camera.y)}) | Pointer World: (${Math.round(worldPointer.x)}, ${Math.round(worldPointer.y)})`,
-      `Anim: ${this.player.animState} (${this.player.facing}) | Terrain Cache: ${this.world?.terrainCanvas ? 'ON' : 'HEADLESS'}`,
+      `Anim: ${this.player.animState} (${this.player.facing}) | Popups: ${this.gathering?.popups.length ?? 0} | Terrain: ${this.world?.terrainCanvas ? 'CACHED' : 'HEADLESS'}`,
     ];
 
     ctx.save();
@@ -623,14 +767,14 @@ export class ShelterScene extends BaseScene {
     ctx.strokeStyle = 'rgba(110, 198, 255, 0.4)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(18, 142, 620, 146, 8);
+    ctx.roundRect(18, 192, 620, 146, 8);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = '#9cd2ff';
     ctx.font = '400 12px Consolas, monospace';
     lines.forEach((line, index) => {
-      ctx.fillText(line, 32, 166 + index * 21);
+      ctx.fillText(line, 32, 216 + index * 21);
     });
     ctx.restore();
   }

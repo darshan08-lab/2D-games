@@ -2,6 +2,7 @@ import {
   TreeProp,
   BushProp,
   RockProp,
+  FiberPatchProp,
   PondEntity,
   AbandonedProp,
   BuildingBlock,
@@ -106,17 +107,19 @@ export class WildernessWorld {
    */
   populate(entityManager) {
     const colliders = [];
+    const resourceNodes = [];
     const rng = createRng(this.seed);
 
     this._buildMainShelter(colliders);
     this._buildOpenBuildings(entityManager, colliders);
-    this._buildPonds(entityManager, colliders);
+    this._buildPonds(entityManager, colliders, resourceNodes);
     this._buildAbandonedProps(entityManager, colliders);
-    this._buildWildernessFoliage(entityManager, colliders, rng);
+    this._buildWildernessFoliage(entityManager, colliders, resourceNodes, rng);
     this.buildTerrainCanvas();
 
     return {
       colliders,
+      resourceNodes,
       shelterBounds: this.shelterBounds,
       zones: this.zones,
       ponds: this.ponds,
@@ -385,10 +388,11 @@ export class WildernessWorld {
     }
   }
 
-  _buildPonds(entityManager, colliders) {
+  _buildPonds(entityManager, colliders, resourceNodes) {
     for (const p of this.ponds) {
       const pond = entityManager.add(new PondEntity(p.x, p.y, p.rx, p.ry));
       colliders.push(...pond.colliders);
+      resourceNodes.push(...pond.waterNodes);
     }
   }
 
@@ -416,7 +420,7 @@ export class WildernessWorld {
     }
   }
 
-  _buildWildernessFoliage(entityManager, colliders, rng) {
+  _buildWildernessFoliage(entityManager, colliders, resourceNodes, rng) {
     const isClearZone = (x, y, clearance = 65) => {
       const protectedRects = [
         this.shelterBounds,
@@ -475,6 +479,7 @@ export class WildernessWorld {
       const variant = treeVariants[Math.floor(rng() * treeVariants.length)];
       const tree = entityManager.add(new TreeProp(tx, ty, scale, variant));
       colliders.push(tree.collider);
+      resourceNodes.push(tree);
       placed.push({ x: tx, y: ty });
       treesAdded += 1;
     }
@@ -493,6 +498,7 @@ export class WildernessWorld {
       const variant = bushVariants[Math.floor(rng() * bushVariants.length)];
       const bush = entityManager.add(new BushProp(bx, by, radius, variant));
       colliders.push(bush.collider);
+      resourceNodes.push(bush);
       placed.push({ x: bx, y: by });
       bushesAdded += 1;
     }
@@ -511,8 +517,40 @@ export class WildernessWorld {
       const variant = rockVariants[Math.floor(rng() * rockVariants.length)];
       const rock = entityManager.add(new RockProp(rx, ry, radius, variant));
       colliders.push(rock.collider);
+      resourceNodes.push(rock);
       placed.push({ x: rx, y: ry });
       rocksAdded += 1;
+    }
+
+    // Plant fiber reed patches around ponds & clearings (guaranteed bank patches + scattered)
+    const bankSpots = [
+      [345, 515],
+      [690, 395],
+      [645, 585],
+      [2375, 1615],
+      [2745, 1735],
+      [2465, 1815],
+      [1135, 1140],
+      [1485, 1310],
+    ];
+    for (const [fx, fy] of bankSpots) {
+      const patch = entityManager.add(new FiberPatchProp(fx, fy));
+      resourceNodes.push(patch);
+      placed.push({ x: fx, y: fy });
+    }
+
+    let fibersAdded = 0;
+    attempts = 0;
+    while (fibersAdded < 30 && attempts < 500) {
+      attempts += 1;
+      const fx = 70 + rng() * (this.width - 140);
+      const fy = 70 + rng() * (this.height - 140);
+      if (isClearZone(fx, fy, 36) || overlapsExisting(fx, fy, 46)) continue;
+
+      const patch = entityManager.add(new FiberPatchProp(fx, fy));
+      resourceNodes.push(patch);
+      placed.push({ x: fx, y: fy });
+      fibersAdded += 1;
     }
   }
 

@@ -11,6 +11,8 @@ import { Camera2D } from '../src/systems/Camera2D.js';
 import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { VirtualJoystick } from '../src/systems/VirtualJoystick.js';
 import { WildernessWorld } from '../src/world/WildernessWorld.js';
+import { InventorySystem } from '../src/systems/InventorySystem.js';
+import { GatheringSystem } from '../src/systems/GatheringSystem.js';
 import { Game } from '../src/core/Game.js';
 import { Entity } from '../src/entities/Entity.js';
 import { Survivor } from '../src/entities/Survivor.js';
@@ -19,6 +21,7 @@ import {
   TreeProp,
   BushProp,
   RockProp,
+  FiberPatchProp,
   PondEntity,
   AbandonedProp,
   BuildingBlock,
@@ -252,6 +255,7 @@ function createMockCanvasContext() {
     lineTo: noop,
     arc: noop,
     ellipse: noop,
+    quadraticCurveTo: noop,
     roundRect: noop,
     fill: noop,
     stroke: noop,
@@ -578,6 +582,144 @@ test('EntityManager frustum-culls offscreen entities and ShelterScene scrolls ca
   assert.ok(game.camera.y > initialCamY);
   assert.ok(scene.entities.lastRenderedCount < scene.entities.count);
   assert.ok(scene.interactables.length >= 6);
+
+  game.destroy();
+});
+
+test('Resource gathering covers wood, stone, leaves, berries, fibers, water, tool gates, and respawns', () => {
+  const events = new EventBus();
+  const inventory = new InventorySystem(events);
+  const gathering = new GatheringSystem(inventory, events);
+  const input = new InputManager(null, null, null);
+  const player = new Survivor(100, 100, { walkBounds: { minX: 0, maxX: 800, minY: 0, maxY: 800 } });
+
+  const pine = new TreeProp(135, 100, 1, 'pine');
+  const rock = new RockProp(135, 130, 22, 'slate');
+  const berryBush = new BushProp(75, 100, 18, 'berry');
+  const brambleBush = new BushProp(75, 135, 18, 'bramble');
+  const reeds = new FiberPatchProp(100, 70);
+  const pond = new PondEntity(100, 220, 90, 70);
+  const waterSpot = pond.waterNodes[0]; // North shoreline at y = 220 - 59.5 = 160.5
+
+  const nodes = [pine, rock, berryBush, brambleBush, reeds, waterSpot];
+  gathering.setNodes(nodes);
+
+  // 1. Tree requires Hatchet ('axe')
+  assert.equal(gathering.tryStartGather(player, pine), false);
+  assert.match(gathering.popups.at(-1).text, /Need Hatchet/);
+
+  inventory.equipTool('axe');
+  assert.equal(gathering.tryStartGather(player, pine), true);
+  player.update(0.1, { input, inventory, gathering, interactables: nodes, events });
+  assert.equal(player.animState, 'chop');
+  gathering.update(1.0, {});
+  assert.equal(inventory.getCount('wood'), 3);
+  assert.equal(pine.depleted, true);
+
+  // 2. Rock requires Pickaxe ('pickaxe')
+  assert.equal(gathering.tryStartGather(player, rock), false);
+  assert.match(gathering.popups.at(-1).text, /Need Pickaxe/);
+
+  inventory.equipTool('pickaxe');
+  assert.equal(gathering.tryStartGather(player, rock), true);
+  player.update(0.1, { input, inventory, gathering, interactables: nodes, events });
+  assert.equal(player.animState, 'mine');
+  gathering.update(1.0, {});
+  assert.equal(inventory.getCount('stone'), 2);
+  assert.equal(rock.depleted, true);
+
+  // 3. Bushes yield Berries & Leaves
+  inventory.equipTool('hands');
+  assert.equal(gathering.tryStartGather(player, berryBush), true);
+  gathering.update(0.6, {});
+  assert.equal(inventory.getCount('berries'), 2);
+  assert.equal(inventory.getCount('leaves'), 1);
+
+  assert.equal(gathering.tryStartGather(player, brambleBush), true);
+  gathering.update(0.6, {});
+  assert.equal(inventory.getCount('leaves'), 3);
+  assert.equal(brambleBush.depleted, true);
+
+  // 4. FiberPatchProp yields Plant Fibers
+  assert.equal(gathering.tryStartGather(player, reeds), true);
+  gathering.update(0.6, {});
+  assert.equal(inventory.getCount('fiber'), 3);
+  assert.equal(reeds.depleted, true);
+
+  // 5. Pond shoreline WaterSourceNode yields Water
+  assert.equal(gathering.tryStartGather(player, waterSpot), true);
+  player.update(0.1, { input, inventory, gathering, interactables: nodes, events });
+  assert.equal(player.animState, 'water');
+  gathering.update(0.7, {});
+  assert.equal(inventory.getCount('water'), 2);
+  assert.equal(waterSpot.depleted, true);
+
+  // 6. Respawning restores depleted nodes after timer elapses
+  gathering.update(35, {});
+  assert.equal(waterSpot.depleted, false);
+  assert.equal(reeds.depleted, false);
+  assert.equal(berryBush.depleted, false);
+  assert.equal(pine.depleted, false);
+  assert.equal(rock.depleted, false);
+});
+
+test('Desktop hotkeys/clicks and mobile virtual ACT button trigger tool switch and gathering', () => {
+  const ctx = createMockCanvasContext();
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    focus: () => {},
+  };
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.start();
+  game.scenes.switchTo('shelter');
+  const scene = game.scenes.currentScene;
+
+  // Desktop key 'Digit2' equips Hatchet
+  game.input.pressKey('Digit2');
+  nowMs += 20;
+  game.loop.step(nowMs);
+  game.input.releaseKey('Digit2');
+  assert.equal(scene.inventory.equippedTool.id, 'axe');
+
+  // Render once so hotbar slot rects are populated, then click slot 3 (Pickaxe)
+  const slot3 = scene._hotbarSlotRects[2];
+  scene._handlePointerClick(slot3.x + 10, slot3.y + 10, game.context);
+  assert.equal(scene.inventory.equippedTool.id, 'pickaxe');
+
+  // Position player next to a FiberPatchProp and trigger via mobile virtual ACT button
+  const fiberNode = scene.entities.queryByTag('fiber')[0];
+  scene.player.x = fiberNode.x;
+  scene.player.y = fiberNode.y + 24;
+  game.input.joystick.setVisible(true);
+  game.input.joystick.handlePointerDown(1068, 618, 9, 'touch');
+
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.ok(scene.inventory.getCount('fiber') >= 3);
 
   game.destroy();
 });

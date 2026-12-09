@@ -3,7 +3,7 @@
  */
 export const GAME_CONFIG = Object.freeze({
   title: 'Storm Shelter',
-  phaseLabel: 'PHASE 03 — WILDERNESS WORLD & ENVIRONMENT',
+  phaseLabel: 'PHASE 04 — RESOURCE GATHERING SYSTEM',
   logicalWidth: 1280,
   logicalHeight: 720,
   maxDpr: 2,
@@ -12,6 +12,19 @@ export const GAME_CONFIG = Object.freeze({
   worldBounds: {
     width: 3200,
     height: 2200,
+  },
+  tools: [
+    { id: 'hands', name: 'Hands', key: '1', keyCode: 'Digit1' },
+    { id: 'axe', name: 'Hatchet', key: '2', keyCode: 'Digit2' },
+    { id: 'pickaxe', name: 'Pickaxe', key: '3', keyCode: 'Digit3' },
+  ],
+  resourceMeta: {
+    wood: { label: 'Wood', color: '#c98b55' },
+    stone: { label: 'Stone', color: '#9fb0c2' },
+    leaves: { label: 'Leaves', color: '#65b87a' },
+    berries: { label: 'Berries', color: '#e06377' },
+    fiber: { label: 'Fibers', color: '#b8c474' },
+    water: { label: 'Water', color: '#6ec6ff' },
   },
   player: {
     radius: 15,
