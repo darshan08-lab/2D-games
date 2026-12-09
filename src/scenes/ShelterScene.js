@@ -130,8 +130,8 @@ export class ShelterScene extends BaseScene {
       stormDuration: params?.stormDuration ?? this.difficulty.stormDuration,
     });
     this.weather = new WeatherSystem(context.events, context.config.weather, {
-      viewportWidth: context.config.logicalWidth,
-      viewportHeight: context.config.logicalHeight,
+      viewportWidth: context.scaler?.logicalWidth ?? context.config.logicalWidth,
+      viewportHeight: context.scaler?.logicalHeight ?? context.config.logicalHeight,
       mobileMode: this._isMobileViewport(context),
     });
     this._weatherManualMode = false;
@@ -180,6 +180,13 @@ export class ShelterScene extends BaseScene {
     this._applySettings(context);
     context.camera.centerOn(this.player.x, this.player.y);
     this.construction.aimInFrontOfPlayer(this.player);
+  }
+
+  onResize(layout, context) {
+    if (this.weather && layout) {
+      this.weather.viewportWidth = layout.logicalWidth ?? context.scaler?.logicalWidth ?? 1280;
+      this.weather.viewportHeight = layout.logicalHeight ?? context.scaler?.logicalHeight ?? 720;
+    }
   }
 
   onExit(context) {
@@ -426,8 +433,14 @@ export class ShelterScene extends BaseScene {
       }
     }
 
-    // Build mode keyboard controls vs normal tool switching
-    if (this.construction?.buildMode && !this.showCrafting) {
+    // Build mode keyboard/wheel controls vs normal tool switching
+    if (this.construction?.buildMode && !this.showCrafting && !this.showInventory) {
+      if (input.wheelDelta !== 0) {
+        const len = this.construction.pieces.length;
+        const nextIdx = (this.construction.selectedIndex + Math.sign(input.wheelDelta) + len) % len;
+        const piece = this.construction.selectPiece(nextIdx);
+        this._showToast(`Selected: ${piece.name}`);
+      }
       for (let i = 0; i < this.construction.pieces.length; i += 1) {
         if (input.wasKeyPressed(this.construction.pieces[i].keyCode)) {
           const piece = this.construction.selectPiece(i);
@@ -455,7 +468,18 @@ export class ShelterScene extends BaseScene {
       if (input.wasKeyPressed('Enter') || input.wasKeyPressed('Space')) {
         this._attemptPlacePiece(context);
       }
-    } else if (this.inventory && !this.showCrafting) {
+    } else if (this.inventory && !this.showCrafting && !this.showInventory) {
+      if (input.wheelDelta !== 0) {
+        const unlocked = this.inventory.tools
+          .map((t, idx) => ({ t, idx }))
+          .filter((entry) => entry.t.unlocked);
+        if (unlocked.length > 1) {
+          const curPos = unlocked.findIndex((e) => e.idx === this.inventory.equippedIndex);
+          const nextPos = (curPos + Math.sign(input.wheelDelta) + unlocked.length) % unlocked.length;
+          const tool = this.inventory.equipTool(unlocked[nextPos].idx);
+          this._showToast(`Equipped: ${tool.name}`);
+        }
+      }
       for (let i = 0; i < this.inventory.tools.length; i += 1) {
         if (input.wasKeyPressed(this.inventory.tools[i].keyCode)) {
           const tool = this.inventory.equipTool(i);
@@ -554,6 +578,13 @@ export class ShelterScene extends BaseScene {
     const modalOpen = this.showCrafting || this.showInventory;
     if (!modalOpen) {
       this.entities.update(dt, simContext);
+      if (this.player?.isMoving) {
+        context.audio?.triggerFootstep(
+          context.loop.elapsedTime * 1000,
+          this.player.isSprinting,
+          this.player.isWading
+        );
+      }
       this.survival?.update(dt, { ...simContext, player: this.player });
       if (this.stormPhysics) {
         this.stormPhysics.update(dt, { ...simContext, player: this.player });
@@ -574,6 +605,13 @@ export class ShelterScene extends BaseScene {
     }
     this.gathering?.update(dt, simContext);
 
+    context.audio?.updateAmbience({
+      windSpeed: this.weather?.current?.windSpeed ?? 45,
+      rainIntensity: this.weather?.current?.rainIntensity ?? 0,
+      sheltered: shelterStatus.sheltered,
+      active: !loop.isPaused && (this.survival?.isAlive ?? true),
+    });
+
     const lookTarget = {
       x: this.player.x + this.player.vx * 0.16,
       y: this.player.y + this.player.vy * 0.16,
@@ -589,7 +627,9 @@ export class ShelterScene extends BaseScene {
   }
 
   render(ctx, _alpha, context) {
-    const { logicalWidth: w, logicalHeight: h, palette } = context.config;
+    const w = context.scaler?.logicalWidth ?? context.config.logicalWidth;
+    const h = context.scaler?.logicalHeight ?? context.config.logicalHeight;
+    const palette = context.config.palette;
 
     const sky = ctx.createLinearGradient(0, 0, 0, h);
     sky.addColorStop(0, palette.skyTop);
@@ -1406,10 +1446,11 @@ export class ShelterScene extends BaseScene {
 
   _renderStormCountdownHud(ctx, w, palette) {
     if (!this.storm) return;
-    const cardW = 340;
+    const isPortrait = w < 960;
+    const cardW = isPortrait ? Math.min(340, w - 28) : 340;
     const cardH = 66;
     const x = w / 2 - cardW / 2;
-    const y = 16;
+    const y = isPortrait ? 288 : 16;
 
     const stage = this.storm.currentStage;
     const isStorm = this.storm.phase === 'active';
@@ -1503,9 +1544,9 @@ export class ShelterScene extends BaseScene {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.font = '600 12.5px "Segoe UI", system-ui, sans-serif';
-    const boxW = Math.max(360, ctx.measureText(warn.message).width + 44);
+    const boxW = Math.max(320, Math.min(w - 28, ctx.measureText(warn.message).width + 44));
     const x = w / 2 - boxW / 2;
-    const y = 90;
+    const y = w < 960 ? 362 : 90;
 
     ctx.fillStyle = 'rgba(10, 16, 26, 0.92)';
     ctx.strokeStyle = border;
@@ -1564,10 +1605,11 @@ export class ShelterScene extends BaseScene {
   _renderToolHotbar(ctx, w, h, palette) {
     if (!this.inventory) return;
     const tools = this.inventory.tools;
-    const slotW = 110;
+    const compact = w < 900;
+    const slotW = compact ? 84 : 110;
     const slotH = 50;
-    const actionBtnW = 96;
-    const gap = 8;
+    const actionBtnW = compact ? 74 : 96;
+    const gap = compact ? 5 : 8;
     const totalW = tools.length * slotW + actionBtnW * 2 + (tools.length + 1) * gap;
     const startX = (w - totalW) / 2;
     const y = h - 106;
@@ -1639,10 +1681,11 @@ export class ShelterScene extends BaseScene {
   _renderBuildBar(ctx, w, h, palette, context) {
     const con = this.construction;
     const pieces = con.pieces;
-    const slotW = 92;
+    const compact = w < 900;
+    const slotW = compact ? 72 : 92;
     const slotH = 54;
-    const actW = 72;
-    const gap = 6;
+    const actW = compact ? 60 : 72;
+    const gap = compact ? 4 : 6;
     const totalW = pieces.length * slotW + actW * 3 + (pieces.length + 2) * gap;
     const startX = (w - totalW) / 2;
     const y = h - 110;
@@ -1742,7 +1785,7 @@ export class ShelterScene extends BaseScene {
 
   _renderCraftingPanel(ctx, w, h, palette, context) {
     if (!this.crafting) return;
-    const panelW = 760;
+    const panelW = Math.min(760, w - 24);
     const panelH = 440;
     const px = (w - panelW) / 2;
     const py = (h - panelH) / 2 - 18;

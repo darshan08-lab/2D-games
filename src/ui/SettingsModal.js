@@ -1,5 +1,6 @@
 /**
- * Reusable Canvas Settings modal shared by TitleScene and ShelterScene.
+ * Reusable Canvas Settings modal shared by TitleScene and ShelterScene,
+ * including display, controls, and sound settings.
  */
 export class SettingsModal {
   constructor() {
@@ -23,9 +24,6 @@ export class SettingsModal {
 
   /**
    * Handles pointer click/tap in logical coordinates. Returns true if consumed.
-   * @param {number} lx
-   * @param {number} ly
-   * @param {import('../systems/SettingsSystem.js').SettingsSystem} settings
    */
   handleClick(lx, ly, settings) {
     if (!this.isOpen) return false;
@@ -39,32 +37,42 @@ export class SettingsModal {
       if (this._hit(lx, ly, row.rect)) {
         if (row.key === 'touchControls') settings.cycleTouchControls();
         else if (row.key === 'particleQuality') settings.cycleParticleQuality();
+        else if (row.key === 'masterVolume') settings.cycleMasterVolume();
         else settings.toggle(row.key);
         return true;
       }
     }
 
-    return true; // Modal consumes background clicks cleanly
+    return true;
   }
 
-  /**
-   * Renders the settings overlay and updates interactive hitboxes.
-   * @param {CanvasRenderingContext2D} ctx
-   * @param {number} w
-   * @param {number} h
-   * @param {object} palette
-   * @param {import('../systems/SettingsSystem.js').SettingsSystem} settings
-   * @param {{ x: number, y: number, inside: boolean }} [pointer]
-   */
   render(ctx, w, h, palette, settings, pointer) {
     if (!this.isOpen || !settings) return;
 
-    const panelW = Math.min(540, w - 40);
-    const panelH = 386;
+    const panelW = Math.min(540, w - 32);
+    const panelH = 472;
     const px = (w - panelW) / 2;
-    const py = (h - panelH) / 2;
+    const py = Math.max(18, (h - panelH) / 2);
 
     const items = [
+      {
+        key: 'masterVolume',
+        label: 'Master Sound Volume',
+        value: `${Math.round((settings.get('masterVolume') ?? 0.7) * 100)}%`,
+        accent: palette.warmLantern,
+      },
+      {
+        key: 'sfxEnabled',
+        label: 'Sound Effects (SFX)',
+        value: settings.get('sfxEnabled') ? 'ON' : 'OFF',
+        accent: settings.get('sfxEnabled') ? palette.success : palette.danger,
+      },
+      {
+        key: 'ambienceEnabled',
+        label: 'Storm & Forest Ambience',
+        value: settings.get('ambienceEnabled') ? 'ON' : 'OFF',
+        accent: settings.get('ambienceEnabled') ? palette.success : palette.danger,
+      },
       {
         key: 'touchControls',
         label: 'Mobile Touch Controls',
@@ -100,7 +108,7 @@ export class SettingsModal {
     this.rowRects = [];
 
     ctx.save();
-    ctx.fillStyle = 'rgba(4, 8, 14, 0.72)';
+    ctx.fillStyle = 'rgba(4, 8, 14, 0.74)';
     ctx.fillRect(0, 0, w, h);
 
     ctx.fillStyle = 'rgba(11, 18, 30, 0.97)';
@@ -114,11 +122,11 @@ export class SettingsModal {
     ctx.fillStyle = palette.accentCyan;
     ctx.font = '700 15px Consolas, monospace';
     ctx.textAlign = 'left';
-    ctx.fillText('SYSTEM SETTINGS', px + 24, py + 34);
+    ctx.fillText('SYSTEM & SOUND SETTINGS', px + 24, py + 32);
 
     items.forEach((item, idx) => {
-      const ry = py + 58 + idx * 50;
-      const rect = { x: px + 22, y: ry, w: panelW - 44, h: 42 };
+      const ry = py + 50 + idx * 44;
+      const rect = { x: px + 20, y: ry, w: panelW - 40, h: 38 };
       const hovered = pointer?.inside && this._hit(pointer.x, pointer.y, rect);
       this.rowRects.push({ key: item.key, rect });
 
@@ -131,17 +139,17 @@ export class SettingsModal {
       ctx.stroke();
 
       ctx.fillStyle = palette.textPrimary;
-      ctx.font = '500 13.5px "Segoe UI", system-ui, sans-serif';
-      ctx.fillText(item.label, rect.x + 16, rect.y + 26);
+      ctx.font = '500 13px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(item.label, rect.x + 14, rect.y + 24);
 
       ctx.textAlign = 'right';
       ctx.fillStyle = item.accent;
-      ctx.font = '700 13px Consolas, monospace';
-      ctx.fillText(item.value, rect.x + rect.w - 16, rect.y + 26);
+      ctx.font = '700 12.5px Consolas, monospace';
+      ctx.fillText(item.value, rect.x + rect.w - 14, rect.y + 24);
       ctx.textAlign = 'left';
     });
 
-    const closeRect = { x: px + panelW / 2 - 90, y: py + panelH - 54, w: 180, h: 38 };
+    const closeRect = { x: px + panelW / 2 - 90, y: py + panelH - 50, w: 180, h: 36 };
     this.closeRect = closeRect;
     const closeHover = pointer?.inside && this._hit(pointer.x, pointer.y, closeRect);
 
@@ -156,7 +164,7 @@ export class SettingsModal {
     ctx.textAlign = 'center';
     ctx.fillStyle = palette.textPrimary;
     ctx.font = '700 13px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('BACK [ESC]', closeRect.x + closeRect.w / 2, closeRect.y + 24);
+    ctx.fillText('BACK [ESC]', closeRect.x + closeRect.w / 2, closeRect.y + 23);
     ctx.restore();
   }
 

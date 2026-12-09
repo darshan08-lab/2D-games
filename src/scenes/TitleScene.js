@@ -110,6 +110,7 @@ export class TitleScene extends BaseScene {
 
     if (pointer.wasPressed && pointer.inside) {
       if (this.settingsHovered) {
+        context.audio?.play('ui_click');
         this.settingsModal.open();
         return;
       }
@@ -121,6 +122,7 @@ export class TitleScene extends BaseScene {
           pointer.y >= dr.y &&
           pointer.y <= dr.y + dr.h
         ) {
+          context.audio?.play('ui_click');
           this.selectedDifficulty = dr.id;
           return;
         }
@@ -133,12 +135,15 @@ export class TitleScene extends BaseScene {
       (this.buttonHovered && pointer.wasPressed);
 
     if (launchTriggered) {
+      context.audio?.play('ui_click');
       context.scenes.switchTo('shelter', { difficultyId: this.selectedDifficulty }, 0.45);
     }
   }
 
   render(ctx, _alpha, context) {
-    const { logicalWidth: w, logicalHeight: h, palette } = context.config;
+    const w = context.scaler?.logicalWidth ?? context.config.logicalWidth;
+    const h = context.scaler?.logicalHeight ?? context.config.logicalHeight;
+    const palette = context.config.palette;
 
     const sky = ctx.createLinearGradient(0, 0, 0, h);
     sky.addColorStop(0, palette.skyTop);
@@ -278,8 +283,10 @@ export class TitleScene extends BaseScene {
     ctx.font = '500 13.5px "Segoe UI", system-ui, sans-serif';
     ctx.fillText(activeDiff.summary, w / 2, pillY + 72);
 
-    // Primary CTA: ENTER SHELTER
-    const btn = this.buttonRect;
+    // Primary CTA: ENTER SHELTER (dynamically centered for portrait & landscape)
+    const btnW = Math.min(320, w - 60);
+    const btn = { x: w / 2 - btnW / 2, y: pillY + 110, width: btnW, height: 54 };
+    this.buttonRect = btn;
     const ctaPulse = this.buttonHovered ? 1.02 : 1;
     ctx.save();
     ctx.translate(btn.x + btn.width / 2, btn.y + btn.height / 2);
@@ -298,7 +305,8 @@ export class TitleScene extends BaseScene {
     ctx.restore();
 
     // Secondary CTA: SETTINGS [S]
-    const sBtn = this.settingsButtonRect;
+    const sBtn = { x: w / 2 - 100, y: btn.y + 68, width: 200, height: 42 };
+    this.settingsButtonRect = sBtn;
     ctx.fillStyle = this.settingsHovered ? 'rgba(30, 48, 72, 0.92)' : 'rgba(14, 22, 36, 0.85)';
     ctx.strokeStyle = this.settingsHovered ? palette.accentCyan : 'rgba(142, 165, 192, 0.38)';
     ctx.lineWidth = 1.5;

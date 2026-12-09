@@ -6,6 +6,9 @@ const DEFAULT_SETTINGS = Object.freeze({
   cameraShake: true,
   showMinimap: true,
   showControlsHint: true,
+  masterVolume: 0.7,
+  sfxEnabled: true,
+  ambienceEnabled: true,
 });
 
 /**
@@ -75,6 +78,15 @@ export class SettingsSystem {
   cycleParticleQuality() {
     const next = this.values.particleQuality === 'high' ? 'mobile' : 'high';
     this.set('particleQuality', next);
+    return next;
+  }
+
+  cycleMasterVolume() {
+    const steps = [0, 0.25, 0.5, 0.7, 1.0];
+    const current = this.values.masterVolume ?? 0.7;
+    const idx = steps.findIndex((s) => Math.abs(s - current) < 0.08);
+    const next = steps[(idx + 1) % steps.length];
+    this.set('masterVolume', next);
     return next;
   }
 

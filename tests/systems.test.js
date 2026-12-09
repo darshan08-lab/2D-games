@@ -20,6 +20,8 @@ import { StormSystem } from '../src/systems/StormSystem.js';
 import { WeatherSystem } from '../src/systems/WeatherSystem.js';
 import { StormPhysicsSystem } from '../src/systems/StormPhysicsSystem.js';
 import { SurvivalSystem } from '../src/systems/SurvivalSystem.js';
+import { AudioSystem } from '../src/systems/AudioSystem.js';
+import { SettingsSystem } from '../src/systems/SettingsSystem.js';
 import { Game } from '../src/core/Game.js';
 import { Entity } from '../src/entities/Entity.js';
 import { Survivor } from '../src/entities/Survivor.js';
@@ -1882,6 +1884,168 @@ test('All UI screens (Main Menu, Settings, HUD, Inventory, Pause, Victory, Game 
     game.loop.step(nowMs);
   }
   assert.equal(game.scenes.currentName, 'title');
+
+  game.destroy();
+});
+
+test('Cross-platform: Portrait & Landscape layouts, mouse wheel, multitouch, and AudioSystem + settings', () => {
+  const ctx = createMockCanvasContext();
+  const listeners = {};
+  let containerW = 390;
+  let containerH = 844; // iPhone Portrait
+
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: containerW, height: containerH }),
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    removeEventListener: () => {},
+    setPointerCapture: () => {},
+    releasePointerCapture: () => {},
+    focus: () => {},
+  };
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: containerW, height: containerH }) },
+    win: {
+      devicePixelRatio: 2,
+      innerWidth: containerW,
+      innerHeight: containerH,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  // Wire a mock Web Audio context to verify unlock, ambience, and SFX synthesis
+  const fakeParam = () => ({
+    value: 0,
+    setValueAtTime: () => {},
+    linearRampToValueAtTime: () => {},
+    exponentialRampToValueAtTime: () => {},
+    setTargetAtTime: () => {},
+  });
+  const fakeNode = () => ({
+    gain: fakeParam(),
+    frequency: fakeParam(),
+    type: 'sine',
+    buffer: null,
+    loop: false,
+    connect: () => {},
+    start: () => {},
+    stop: () => {},
+  });
+  class MockAudioContext {
+    constructor() {
+      this.currentTime = 0;
+      this.sampleRate = 44100;
+      this.state = 'running';
+      this.destination = {};
+    }
+    createGain() { return fakeNode(); }
+    createBiquadFilter() { return fakeNode(); }
+    createOscillator() { return fakeNode(); }
+    createBuffer(ch, len) { return { getChannelData: () => new Float32Array(len) }; }
+    createBufferSource() { return fakeNode(); }
+    close() { return Promise.resolve(); }
+  }
+  game.audio._AudioCtx = MockAudioContext;
+
+  game.start();
+  // Portrait adaptation check (390x844 -> logical 720x1280)
+  assert.equal(game.scaler.orientation, 'portrait');
+  assert.equal(game.scaler.logicalWidth, 720);
+  assert.equal(game.scaler.logicalHeight, 1280);
+  assert.equal(game.camera.viewportWidth, 720);
+
+  nowMs += 16;
+  game.loop.step(nowMs); // Renders TitleScene in portrait
+
+  // Resize to Mobile Landscape (844x390 -> logical 1280x720)
+  containerW = 844;
+  containerH = 390;
+  game.scaler.resize();
+  assert.equal(game.scaler.orientation, 'landscape');
+  assert.equal(game.scaler.logicalWidth, 1280);
+  assert.equal(game.scaler.logicalHeight, 720);
+
+  // Switch to ShelterScene and test desktop mouse wheel tool cycling
+  game.scenes.switchTo('shelter', { difficultyId: 'easy' });
+  const scene = game.scenes.currentScene;
+  assert.equal(scene.inventory.equippedTool.id, 'hands');
+
+  listeners.wheel?.({ deltaY: 100, preventDefault: () => {} });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  assert.equal(scene.inventory.equippedTool.id, 'axe');
+
+  // Test simultaneous multitouch pointers (thumbstick + RUN + ACT) and audio unlock
+  listeners.pointerdown?.({ clientX: 90, clientY: 310, pointerType: 'touch', pointerId: 11 });
+  assert.equal(game.audio._unlocked, true);
+  assert.equal(game.input.joystick.visible, true);
+
+  // Move thumbstick right, hold RUN with pointerId 12, tap ACT with pointerId 13
+  listeners.pointermove?.({ clientX: 140, clientY: 310, pointerType: 'touch', pointerId: 11 });
+  const sprintBtn = game.input.joystick.sprintButton;
+  const actBtn = game.input.joystick.interactButton;
+  listeners.pointerdown?.({
+    clientX: (sprintBtn.x / 1280) * containerW,
+    clientY: (sprintBtn.y / 720) * containerH,
+    pointerType: 'touch',
+    pointerId: 12,
+  });
+  listeners.pointerdown?.({
+    clientX: (actBtn.x / 1280) * containerW,
+    clientY: (actBtn.y / 720) * containerH,
+    pointerType: 'touch',
+    pointerId: 13,
+  });
+
+  assert.ok(game.input.getMovementVector().x > 0.5);
+  assert.equal(game.input.isSprintDown(), true);
+  assert.equal(game.input.wasInteractPressed(), true);
+
+  for (let i = 0; i < 15; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.ok(game.audio.playedLog.includes('footstep'));
+
+  // Release touch pointers
+  listeners.pointerup?.({ clientX: 140, clientY: 310, pointerType: 'touch', pointerId: 11 });
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'touch', pointerId: 12 });
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'touch', pointerId: 13 });
+
+  // Verify AudioSystem event hooks & sound settings
+  game.events.emit('resource:gathered', { yielded: { wood: 3 } });
+  game.events.emit('resource:gathered', { yielded: { stone: 2 } });
+  game.events.emit('crafting:completed', {});
+  game.events.emit('construction:placed', {});
+  game.events.emit('structure:collapsed', {});
+  game.events.emit('weather:lightning', {});
+
+  for (const expectedSfx of ['chop', 'mine', 'craft', 'build', 'damage', 'thunder']) {
+    assert.ok(game.audio.playedLog.includes(expectedSfx), `Missing SFX ${expectedSfx}`);
+  }
+
+  // Sound settings mute check
+  game.settings.set('sfxEnabled', false);
+  assert.equal(game.audio.play('chop'), false);
+  game.settings.cycleMasterVolume();
+  assert.equal(game.settings.get('masterVolume'), 1.0);
+
+  // Tablet 1024x768 resize renders ShelterScene cleanly
+  containerW = 1024;
+  containerH = 768;
+  game.scaler.resize();
+  nowMs += 16;
+  game.loop.step(nowMs);
 
   game.destroy();
 });

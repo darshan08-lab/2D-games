@@ -1,17 +1,13 @@
 /**
  * Canvas-rendered analog virtual joystick and mobile action buttons (Sprint & Interact).
- * Operates in logical 1280x720 coordinates and supports simultaneous multi-touch pointers.
+ * Adapts layout dynamically between portrait and landscape logical viewports and
+ * supports simultaneous multi-touch pointers.
  */
 export class VirtualJoystick {
-  /**
-   * @param {object} [options]
-   * @param {number} [options.baseX=132]
-   * @param {number} [options.baseY=570]
-   * @param {number} [options.outerRadius=56]
-   * @param {number} [options.knobRadius=24]
-   * @param {number} [options.deadZone=0.14]
-   */
   constructor(options = {}) {
+    this.viewportWidth = options.viewportWidth ?? 1280;
+    this.viewportHeight = options.viewportHeight ?? 720;
+
     this.defaultBaseX = options.baseX ?? 132;
     this.defaultBaseY = options.baseY ?? 570;
     this.baseX = this.defaultBaseX;
@@ -21,7 +17,7 @@ export class VirtualJoystick {
 
     this.outerRadius = options.outerRadius ?? 56;
     this.knobRadius = options.knobRadius ?? 24;
-    this.deadZone = options.deadZone ?? 0.14;
+    this.deadZone = options.deadZone ?? 0.12;
 
     this.sprintButton = { x: 1164, y: 582, radius: 36, label: 'RUN' };
     this.interactButton = { x: 1068, y: 618, radius: 32, label: 'ACT' };
@@ -37,9 +33,31 @@ export class VirtualJoystick {
   }
 
   /**
-   * Shows or hides the virtual controls overlay.
-   * @param {boolean} visible
+   * Repositions thumbstick and action buttons cleanly for portrait or landscape screens.
+   * @param {number} width
+   * @param {number} height
    */
+  layoutForViewport(width, height) {
+    this.viewportWidth = width;
+    this.viewportHeight = height;
+    const isPortrait = width < 900 || height > width;
+
+    this.defaultBaseX = isPortrait ? 104 : 132;
+    this.defaultBaseY = height - (isPortrait ? 182 : 150);
+
+    if (this._stickPointerId === null) {
+      this.baseX = this.defaultBaseX;
+      this.baseY = this.defaultBaseY;
+      this.knobX = this.baseX;
+      this.knobY = this.baseY;
+    }
+
+    this.sprintButton.x = width - (isPortrait ? 86 : 116);
+    this.sprintButton.y = height - (isPortrait ? 192 : 138);
+    this.interactButton.x = width - (isPortrait ? 168 : 212);
+    this.interactButton.y = height - (isPortrait ? 152 : 102);
+  }
+
   setVisible(visible) {
     this.visible = Boolean(visible);
     if (!this.visible) {
@@ -47,21 +65,11 @@ export class VirtualJoystick {
     }
   }
 
-  /**
-   * Toggles visibility of virtual controls.
-   */
   toggle() {
     this.setVisible(!this.visible);
     return this.visible;
   }
 
-  /**
-   * Handles pointer down in logical coordinates. Returns true if consumed by virtual controls.
-   * @param {number} x
-   * @param {number} y
-   * @param {number} pointerId
-   * @param {string} [pointerType='mouse']
-   */
   handlePointerDown(x, y, pointerId = 0, pointerType = 'mouse') {
     if (pointerType === 'touch' && !this.visible) {
       this.visible = true;
@@ -80,13 +88,15 @@ export class VirtualJoystick {
       return true;
     }
 
-    // Left-lower quadrant activates thumbstick dynamically around touch point
-    const inStickZone = x <= 250 && y >= 450;
+    const stickZoneMaxX = Math.min(250, this.viewportWidth * 0.35);
+    const stickZoneMinY = this.viewportHeight - 280;
+    const inStickZone = x <= stickZoneMaxX && y >= stickZoneMinY;
+
     if (inStickZone && this._stickPointerId === null) {
       this._stickPointerId = pointerId;
       if (pointerType === 'touch') {
-        this.baseX = Math.max(84, Math.min(260, x));
-        this.baseY = Math.max(460, Math.min(640, y));
+        this.baseX = Math.max(72, Math.min(stickZoneMaxX - 30, x));
+        this.baseY = Math.max(stickZoneMinY + 50, Math.min(this.viewportHeight - 90, y));
       } else {
         this.baseX = this.defaultBaseX;
         this.baseY = this.defaultBaseY;
@@ -98,12 +108,6 @@ export class VirtualJoystick {
     return false;
   }
 
-  /**
-   * Handles pointer move in logical coordinates.
-   * @param {number} x
-   * @param {number} y
-   * @param {number} pointerId
-   */
   handlePointerMove(x, y, pointerId = 0) {
     if (!this.visible) return false;
     if (pointerId === this._stickPointerId) {
@@ -113,10 +117,6 @@ export class VirtualJoystick {
     return false;
   }
 
-  /**
-   * Handles pointer release/cancel for a specific pointerId.
-   * @param {number} pointerId
-   */
   handlePointerUp(pointerId = 0) {
     let consumed = false;
     if (pointerId === this._stickPointerId) {
@@ -141,16 +141,10 @@ export class VirtualJoystick {
     return consumed;
   }
 
-  /**
-   * Clears single-frame action triggers at end of frame.
-   */
   endFrame() {
     this.interactPressed = false;
   }
 
-  /**
-   * Resets all active touch states.
-   */
   reset() {
     this._stickPointerId = null;
     this._sprintPointerId = null;
@@ -165,18 +159,12 @@ export class VirtualJoystick {
     this.interactPressed = false;
   }
 
-  /**
-   * Renders the virtual thumbstick and action buttons in logical screen space.
-   * @param {CanvasRenderingContext2D} ctx
-   * @param {{ canInteract?: boolean, isExhausted?: boolean }} [state]
-   */
   render(ctx, state = {}) {
     if (!this.visible) return;
 
     ctx.save();
 
-    // Thumbstick outer ring
-    ctx.fillStyle = 'rgba(12, 20, 34, 0.55)';
+    ctx.fillStyle = 'rgba(12, 20, 34, 0.58)';
     ctx.strokeStyle = this._stickPointerId !== null ? '#6ec6ff' : 'rgba(110, 198, 255, 0.42)';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -184,7 +172,6 @@ export class VirtualJoystick {
     ctx.fill();
     ctx.stroke();
 
-    // Directional tick markers
     ctx.fillStyle = 'rgba(142, 165, 192, 0.45)';
     const markerOffset = this.outerRadius - 10;
     for (const [mx, my] of [
@@ -198,19 +185,17 @@ export class VirtualJoystick {
       ctx.fill();
     }
 
-    // Thumbstick knob
-    ctx.fillStyle = this._stickPointerId !== null ? 'rgba(110, 198, 255, 0.85)' : 'rgba(180, 212, 245, 0.6)';
+    ctx.fillStyle =
+      this._stickPointerId !== null ? 'rgba(110, 198, 255, 0.88)' : 'rgba(180, 212, 245, 0.62)';
     ctx.beginPath();
     ctx.arc(this.knobX, this.knobY, this.knobRadius, 0, Math.PI * 2);
     ctx.fill();
 
-    // Sprint button
     this._renderButton(ctx, this.sprintButton, {
       active: this.sprintDown,
       accent: state.isExhausted ? '#e56b6f' : '#f6b352',
     });
 
-    // Interact button
     this._renderButton(ctx, this.interactButton, {
       active: this._interactPointerId !== null,
       accent: state.canInteract ? '#5cd69c' : '#6ec6ff',
@@ -221,24 +206,30 @@ export class VirtualJoystick {
   }
 
   _renderButton(ctx, btn, { active, accent, highlighted = false }) {
-    ctx.fillStyle = active ? 'rgba(42, 68, 96, 0.85)' : 'rgba(12, 20, 34, 0.65)';
+    const scale = active ? 0.93 : 1;
+    ctx.save();
+    ctx.translate(btn.x, btn.y);
+    ctx.scale(scale, scale);
+
+    ctx.fillStyle = active ? 'rgba(42, 68, 96, 0.88)' : 'rgba(12, 20, 34, 0.66)';
     ctx.strokeStyle = active || highlighted ? accent : 'rgba(142, 165, 192, 0.45)';
     ctx.lineWidth = highlighted ? 2.5 : 2;
     ctx.beginPath();
-    ctx.arc(btn.x, btn.y, btn.radius, 0, Math.PI * 2);
+    ctx.arc(0, 0, btn.radius, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = active || highlighted ? accent : '#dce8f5';
     ctx.font = '700 13px "Segoe UI", system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(btn.label, btn.x, btn.y + 5);
+    ctx.fillText(btn.label, 0, 5);
+    ctx.restore();
   }
 
   _hitCircle(x, y, circle) {
     const dx = x - circle.x;
     const dy = y - circle.y;
-    return dx * dx + dy * dy <= (circle.radius + 8) * (circle.radius + 8);
+    return dx * dx + dy * dy <= (circle.radius + 10) * (circle.radius + 10);
   }
 
   _updateStick(x, y) {

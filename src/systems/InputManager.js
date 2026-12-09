@@ -39,6 +39,8 @@ export class InputManager {
       button: 0,
       type: 'mouse',
     };
+    this.wheelDelta = 0;
+    this.onUserGesture = null;
 
     this._attached = false;
     this._onKeyDown = this._handleKeyDown.bind(this);
@@ -48,6 +50,7 @@ export class InputManager {
     this._onPointerDown = this._handlePointerDown.bind(this);
     this._onPointerUp = this._handlePointerUp.bind(this);
     this._onPointerLeave = this._handlePointerLeave.bind(this);
+    this._onWheel = this._handleWheel.bind(this);
     this._onContextMenu = (e) => e.preventDefault();
   }
 
@@ -70,6 +73,7 @@ export class InputManager {
       this.canvas.addEventListener('pointerup', this._onPointerUp);
       this.canvas.addEventListener('pointercancel', this._onPointerUp);
       this.canvas.addEventListener('pointerleave', this._onPointerLeave);
+      this.canvas.addEventListener('wheel', this._onWheel, { passive: false });
       this.canvas.addEventListener('contextmenu', this._onContextMenu);
     }
   }
@@ -93,6 +97,7 @@ export class InputManager {
       this.canvas.removeEventListener('pointerup', this._onPointerUp);
       this.canvas.removeEventListener('pointercancel', this._onPointerUp);
       this.canvas.removeEventListener('pointerleave', this._onPointerLeave);
+      this.canvas.removeEventListener('wheel', this._onWheel);
       this.canvas.removeEventListener('contextmenu', this._onContextMenu);
     }
   }
@@ -180,6 +185,7 @@ export class InputManager {
     this._keysReleased.clear();
     this.pointer.wasPressed = false;
     this.pointer.wasReleased = false;
+    this.wheelDelta = 0;
     this.joystick.endFrame();
   }
 
@@ -193,6 +199,7 @@ export class InputManager {
     this.pointer.isDown = false;
     this.pointer.wasPressed = false;
     this.pointer.wasReleased = false;
+    this.wheelDelta = 0;
     this.joystick.reset();
   }
 
@@ -222,7 +229,13 @@ export class InputManager {
     if (PREVENT_DEFAULT_CODES.has(event.code)) {
       event.preventDefault();
     }
+    this.onUserGesture?.();
     this.pressKey(event.code);
+  }
+
+  _handleWheel(event) {
+    event.preventDefault();
+    this.wheelDelta += Math.sign(event.deltaY);
   }
 
   _handleKeyUp(event) {
@@ -247,18 +260,28 @@ export class InputManager {
   }
 
   _handlePointerDown(event) {
+    this.onUserGesture?.();
     const mapped = this._mapCoords(event);
     this.pointer.x = mapped.x;
     this.pointer.y = mapped.y;
     this.pointer.inside = mapped.inside;
     this.pointer.type = event.pointerType ?? 'mouse';
 
+    const pointerId = event.pointerId ?? 0;
     const consumed = this.joystick.handlePointerDown(
       mapped.x,
       mapped.y,
-      event.pointerId ?? 0,
+      pointerId,
       this.pointer.type
     );
+
+    if (consumed && this.canvas && typeof this.canvas.setPointerCapture === 'function') {
+      try {
+        this.canvas.setPointerCapture(pointerId);
+      } catch {
+        // Ignore synthetic pointerId in tests
+      }
+    }
 
     if (!consumed) {
       if (!this.pointer.isDown) {
@@ -279,7 +302,15 @@ export class InputManager {
     this.pointer.y = mapped.y;
     this.pointer.inside = mapped.inside;
 
-    this.joystick.handlePointerUp(event.pointerId ?? 0);
+    const pointerId = event.pointerId ?? 0;
+    this.joystick.handlePointerUp(pointerId);
+    if (this.canvas && typeof this.canvas.releasePointerCapture === 'function') {
+      try {
+        this.canvas.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore uncaptured pointerId
+      }
+    }
 
     if (this.pointer.isDown) {
       this.pointer.wasReleased = true;

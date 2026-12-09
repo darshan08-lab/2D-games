@@ -50,7 +50,8 @@ export function computeCanvasLayout(
 }
 
 /**
- * Manages responsive HTML5 Canvas sizing, HiDPI scaling, and coordinate projection.
+ * Manages responsive HTML5 Canvas sizing, portrait/landscape adaptation,
+ * HiDPI scaling, and cross-browser 2D context optimization.
  */
 export class CanvasScaler {
   /**
@@ -60,7 +61,8 @@ export class CanvasScaler {
    * @param {number} [options.logicalWidth=1280]
    * @param {number} [options.logicalHeight=720]
    * @param {number} [options.maxDpr=2]
-   * @param {(layout: ReturnType<typeof computeCanvasLayout>) => void} [options.onResize]
+   * @param {boolean} [options.adaptiveOrientation=false]
+   * @param {(layout: object) => void} [options.onResize]
    * @param {Window | null} [options.win]
    */
   constructor(canvas, container, options = {}) {
@@ -70,20 +72,29 @@ export class CanvasScaler {
 
     this.canvas = canvas;
     this.container = container ?? canvas.parentElement;
-    this.logicalWidth = options.logicalWidth ?? 1280;
-    this.logicalHeight = options.logicalHeight ?? 720;
+    this.baseLandscapeWidth = options.logicalWidth ?? 1280;
+    this.baseLandscapeHeight = options.logicalHeight ?? 720;
+    this.logicalWidth = this.baseLandscapeWidth;
+    this.logicalHeight = this.baseLandscapeHeight;
+    this.adaptiveOrientation = Boolean(options.adaptiveOrientation);
+    this.orientation = 'landscape';
+
     this.maxDpr = options.maxDpr ?? 2;
     this.onResizeCallback = options.onResize ?? null;
     this._win = options.win !== undefined ? options.win : (globalThis.window ?? null);
 
-    this.ctx = canvas.getContext('2d');
+    // Prefer opaque desynchronized 2D context for lower latency on iOS, Android, macOS, and Windows
+    this.ctx =
+      canvas.getContext('2d', { alpha: false, desynchronized: true }) ??
+      canvas.getContext('2d');
+
     this.layout = computeCanvasLayout(
       this.logicalWidth,
       this.logicalHeight,
       this.logicalWidth,
       this.logicalHeight,
       this._getDpr(),
-      this.maxDpr
+      this._getEffectiveMaxDpr()
     );
 
     this._resizeObserver = null;
@@ -91,19 +102,18 @@ export class CanvasScaler {
   }
 
   /**
-   * Begins observing container/window size changes and runs an initial resize.
+   * Begins observing container, window, visualViewport, and orientation changes.
    */
   observe() {
     this.resize();
 
     if (this._win && typeof this._win.addEventListener === 'function') {
       this._win.addEventListener('resize', this._boundResize);
+      this._win.addEventListener('orientationchange', this._boundResize);
+      this._win.visualViewport?.addEventListener?.('resize', this._boundResize);
     }
 
-    if (
-      this.container &&
-      typeof globalThis.ResizeObserver === 'function'
-    ) {
+    if (this.container && typeof globalThis.ResizeObserver === 'function') {
       this._resizeObserver = new globalThis.ResizeObserver(() => {
         this.resize();
       });
@@ -112,15 +122,32 @@ export class CanvasScaler {
   }
 
   /**
-   * Measures the container and updates CSS size, backing store size, and 2D context transform.
+   * Measures the container, adapts portrait/landscape logical dimensions if enabled,
+   * and updates CSS size, backing store size, and 2D context transform.
    */
   resize() {
     const rect = this.container
       ? this.container.getBoundingClientRect()
-      : { width: this._win?.innerWidth ?? this.logicalWidth, height: this._win?.innerHeight ?? this.logicalHeight };
+      : {
+          width: this._win?.innerWidth ?? this.logicalWidth,
+          height: this._win?.innerHeight ?? this.logicalHeight,
+        };
 
     const containerWidth = rect.width > 0 ? rect.width : (this._win?.innerWidth ?? this.logicalWidth);
     const containerHeight = rect.height > 0 ? rect.height : (this._win?.innerHeight ?? this.logicalHeight);
+
+    if (this.adaptiveOrientation) {
+      if (containerHeight > containerWidth * 1.1) {
+        this.orientation = 'portrait';
+        this.logicalWidth = 720;
+        const targetAspect = containerHeight / Math.max(1, containerWidth);
+        this.logicalHeight = Math.round(Math.min(1280, Math.max(920, 720 * targetAspect)));
+      } else {
+        this.orientation = 'landscape';
+        this.logicalWidth = this.baseLandscapeWidth;
+        this.logicalHeight = this.baseLandscapeHeight;
+      }
+    }
 
     const layout = computeCanvasLayout(
       containerWidth,
@@ -128,10 +155,16 @@ export class CanvasScaler {
       this.logicalWidth,
       this.logicalHeight,
       this._getDpr(),
-      this.maxDpr
+      this._getEffectiveMaxDpr()
     );
 
-    this.layout = layout;
+    this.layout = {
+      ...layout,
+      logicalWidth: this.logicalWidth,
+      logicalHeight: this.logicalHeight,
+      orientation: this.orientation,
+    };
+
     this.canvas.style.width = `${layout.cssWidth}px`;
     this.canvas.style.height = `${layout.cssHeight}px`;
 
@@ -145,27 +178,17 @@ export class CanvasScaler {
     this.applyTransform(this.ctx);
 
     if (this.onResizeCallback) {
-      this.onResizeCallback(layout);
+      this.onResizeCallback(this.layout);
     }
 
-    return layout;
+    return this.layout;
   }
 
-  /**
-   * Resets the 2D rendering context transform to map logical coordinates cleanly.
-   * @param {CanvasRenderingContext2D | null} [ctx=this.ctx]
-   */
   applyTransform(ctx = this.ctx) {
     if (!ctx) return;
     ctx.setTransform(this.layout.scaleX, 0, 0, this.layout.scaleY, 0, 0);
   }
 
-  /**
-   * Converts browser client coordinates (e.g. PointerEvent.clientX/Y) into logical canvas space.
-   * @param {number} clientX
-   * @param {number} clientY
-   * @returns {{ x: number, y: number, inside: boolean }}
-   */
   clientToLogical(clientX, clientY) {
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) {
@@ -182,9 +205,6 @@ export class CanvasScaler {
     };
   }
 
-  /**
-   * Stops observing resize events.
-   */
   destroy() {
     if (this._resizeObserver) {
       this._resizeObserver.disconnect();
@@ -192,6 +212,8 @@ export class CanvasScaler {
     }
     if (this._win && typeof this._win.removeEventListener === 'function') {
       this._win.removeEventListener('resize', this._boundResize);
+      this._win.removeEventListener('orientationchange', this._boundResize);
+      this._win.visualViewport?.removeEventListener?.('resize', this._boundResize);
     }
   }
 
@@ -199,5 +221,11 @@ export class CanvasScaler {
     return this._win && typeof this._win.devicePixelRatio === 'number'
       ? this._win.devicePixelRatio
       : 1;
+  }
+
+  _getEffectiveMaxDpr() {
+    const touchPoints =
+      typeof globalThis.navigator !== 'undefined' ? (globalThis.navigator.maxTouchPoints ?? 0) : 0;
+    return touchPoints > 0 ? Math.min(this.maxDpr, 1.5) : this.maxDpr;
   }
 }

@@ -84,10 +84,34 @@ export class AssetManager {
     }
   }
 
+  /**
+   * Creates a cross-browser offscreen canvas surface (OffscreenCanvas or fallback HTMLCanvasElement).
+   * @param {number} width
+   * @param {number} height
+   */
+  createOffscreenSurface(width, height) {
+    if (typeof globalThis.OffscreenCanvas === 'function') {
+      return new globalThis.OffscreenCanvas(width, height);
+    }
+    if (typeof globalThis.document !== 'undefined') {
+      const c = globalThis.document.createElement('canvas');
+      c.width = width;
+      c.height = height;
+      return c;
+    }
+    return null;
+  }
+
   _loadImage(src) {
     return new Promise((resolve, reject) => {
       const img = new Image();
-      img.onload = () => resolve(img);
+      img.decoding = 'async';
+      img.onload = async () => {
+        if (typeof img.decode === 'function') {
+          await img.decode().catch(() => {});
+        }
+        resolve(img);
+      };
       img.onerror = () => reject(new Error(`Failed to load image "${src}".`));
       img.src = src;
     });

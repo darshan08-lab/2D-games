@@ -7,6 +7,7 @@ import { SceneManager } from '../systems/SceneManager.js';
 import { AssetManager } from '../systems/AssetManager.js';
 import { Camera2D } from '../systems/Camera2D.js';
 import { SettingsSystem } from '../systems/SettingsSystem.js';
+import { AudioSystem } from '../systems/AudioSystem.js';
 import { TitleScene } from '../scenes/TitleScene.js';
 import { ShelterScene } from '../scenes/ShelterScene.js';
 
@@ -36,13 +37,23 @@ export class Game {
 
     this.events = new EventBus();
     this.settings = new SettingsSystem(this.events);
+    this.audio = new AudioSystem(this.events, this.settings);
     this.assets = new AssetManager(this.events);
     this.scaler = new CanvasScaler(this.canvas, this.container, {
       logicalWidth: config.logicalWidth,
       logicalHeight: config.logicalHeight,
       maxDpr: config.maxDpr,
+      adaptiveOrientation: true,
       win,
       onResize: (layout) => {
+        if (this.camera) {
+          this.camera.viewportWidth = this.scaler.logicalWidth;
+          this.camera.viewportHeight = this.scaler.logicalHeight;
+        }
+        this.input?.joystick?.layoutForViewport(
+          this.scaler.logicalWidth,
+          this.scaler.logicalHeight
+        );
         this.scenes?.onResize(layout);
         this.events.emit('viewport:resized', layout);
       },
@@ -54,9 +65,10 @@ export class Game {
     }
 
     this.input = new InputManager(this.canvas, this.scaler, win);
+    this.input.onUserGesture = () => this.audio.unlock();
     this.camera = new Camera2D({
-      viewportWidth: config.logicalWidth,
-      viewportHeight: config.logicalHeight,
+      viewportWidth: this.scaler.logicalWidth,
+      viewportHeight: this.scaler.logicalHeight,
       worldBounds: config.worldBounds,
       shakeEnabled: this.settings.get('cameraShake'),
     });
@@ -85,6 +97,7 @@ export class Game {
       config: this.config,
       events: this.events,
       settings: this.settings,
+      audio: this.audio,
       assets: this.assets,
       scaler: this.scaler,
       input: this.input,
@@ -120,6 +133,7 @@ export class Game {
     this.loop.stop();
     this.input.destroy();
     this.scaler.destroy();
+    this.audio.destroy();
     this.events.clear();
   }
 
@@ -141,7 +155,7 @@ export class Game {
 
   _render(alpha) {
     this.scaler.applyTransform(this.ctx);
-    this.ctx.clearRect(0, 0, this.config.logicalWidth, this.config.logicalHeight);
+    this.ctx.clearRect(0, 0, this.scaler.logicalWidth, this.scaler.logicalHeight);
     this.scenes.render(this.ctx, alpha);
   }
 }
