@@ -2,53 +2,74 @@ import { BaseScene } from './BaseScene.js';
 import { EntityManager } from '../systems/EntityManager.js';
 import { WeatherParticle } from '../entities/WeatherParticle.js';
 import { Survivor } from '../entities/Survivor.js';
+import { TreeProp, RockProp, BuildingBlock } from '../entities/WorldProp.js';
 
 /**
- * Interactive Phase 1 Foundation Scene demonstrating EntityManager, Camera2D,
- * InputManager, GameLoop telemetry, and responsive Canvas scaling.
+ * Interactive Phase 2 Shelter Outpost scene featuring solid buildings, trees, rocks,
+ * map boundary clamping, interactable stations, stamina HUD, and virtual joystick support.
  */
 export class ShelterScene extends BaseScene {
   constructor() {
     super();
     this.entities = new EntityManager();
     this.player = null;
+    this.colliders = [];
+    this.interactables = [];
+
     this.showDebug = false;
     this.stormFlash = 0;
     this.generatorPhase = 0;
+    this.generatorOverdrive = false;
+    this.beaconActive = true;
+
+    this.toastText = '';
+    this.toastTimer = 0;
 
     this.shelterBounds = {
-      x: 420,
+      x: 560,
       y: 340,
-      width: 1080,
-      height: 460,
+      width: 800,
+      height: 380,
     };
   }
 
   onEnter(_params, context) {
     this.entities.clear();
+    this.colliders = [];
+    this.interactables = [];
     this.showDebug = false;
     this.stormFlash = 0;
+    this.toastText = '';
+    this.toastTimer = 0;
 
     const world = context.config.worldBounds;
+    const playerCfg = context.config.player;
 
-    // Exterior weather particles
-    for (let i = 0; i < context.config.rainCount + 40; i += 1) {
-      this.entities.add(new WeatherParticle(world.width, world.height, { windVx: -220 }));
+    this._buildShelterStructures();
+    this._buildExteriorObstacles();
+    this._buildInteractables();
+
+    for (let i = 0; i < context.config.rainCount + 50; i += 1) {
+      this.entities.add(new WeatherParticle(world.width, world.height, { windVx: -220, zIndex: 25 }));
     }
 
-    // Playable survivor inside the shelter deck
+    const pad = playerCfg?.radius ?? 15;
     const walkBounds = {
-      minX: this.shelterBounds.x + 36,
-      maxX: this.shelterBounds.x + this.shelterBounds.width - 36,
-      minY: this.shelterBounds.y + 74,
-      maxY: this.shelterBounds.y + this.shelterBounds.height - 32,
+      minX: pad + 4,
+      maxX: world.width - pad - 4,
+      minY: pad + 4,
+      maxY: world.height - pad - 4,
     };
 
     this.player = this.entities.add(
       new Survivor(
         this.shelterBounds.x + this.shelterBounds.width / 2,
-        this.shelterBounds.y + this.shelterBounds.height / 2 + 20,
-        walkBounds
+        this.shelterBounds.y + this.shelterBounds.height / 2 + 24,
+        {
+          walkBounds,
+          colliders: this.colliders,
+          playerConfig: playerCfg,
+        }
       )
     );
 
@@ -57,6 +78,8 @@ export class ShelterScene extends BaseScene {
 
   onExit(context) {
     this.entities.clear();
+    this.colliders = [];
+    this.interactables = [];
     this.player = null;
     if (context.loop.isPaused) {
       context.loop.resume();
@@ -68,6 +91,11 @@ export class ShelterScene extends BaseScene {
 
     if (input.wasKeyPressed('F3') || input.wasKeyPressed('Tab')) {
       this.showDebug = !this.showDebug;
+    }
+
+    if (input.wasKeyPressed('KeyV')) {
+      const visible = input.joystick.toggle();
+      this._showToast(visible ? 'Virtual Joystick: ON' : 'Virtual Joystick: OFF');
     }
 
     if (input.wasKeyPressed('KeyP') || input.wasKeyPressed('Escape')) {
@@ -84,13 +112,23 @@ export class ShelterScene extends BaseScene {
       camera.shake(10, 0.4);
     }
 
-    this.generatorPhase += dt * 4.5;
+    if (this.toastTimer > 0) {
+      this.toastTimer = Math.max(0, this.toastTimer - dt);
+    }
+
+    this.generatorPhase += dt * (this.generatorOverdrive ? 8.5 : 4.2);
     if (this.stormFlash > 0) {
       this.stormFlash = Math.max(0, this.stormFlash - dt * 1.2);
     }
 
-    this.entities.update(dt, context);
-    camera.follow(this.player, 7.5, dt);
+    this.entities.update(dt, { ...context, interactables: this.interactables });
+
+    // Smooth camera following with subtle directional look-ahead
+    const lookTarget = {
+      x: this.player.x + this.player.vx * 0.16,
+      y: this.player.y + this.player.vy * 0.16,
+    };
+    camera.follow(lookTarget, 7.2, dt);
     camera.update(dt);
   }
 
@@ -101,20 +139,26 @@ export class ShelterScene extends BaseScene {
   render(ctx, _alpha, context) {
     const { logicalWidth: w, logicalHeight: h, worldBounds, palette } = context.config;
 
-    // Backdrop sky
     const sky = ctx.createLinearGradient(0, 0, 0, h);
     sky.addColorStop(0, palette.skyTop);
     sky.addColorStop(1, palette.skyBottom);
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, w, h);
 
-    // World space pass
+    // World space render pass
     ctx.save();
     context.camera.applyTransform(ctx);
 
     this._renderWorldEnvironment(ctx, worldBounds, palette);
-    this._renderShelterStructure(ctx, palette);
+    this._renderShelterInterior(ctx, palette);
+    this._renderInteractables(ctx, palette);
+
+    if (this.showDebug && this.player) {
+      this._renderDebugColliders(ctx);
+    }
+
     this.entities.render(ctx, context);
+    this._renderInteractionPrompt(ctx, palette);
 
     ctx.restore();
 
@@ -123,8 +167,13 @@ export class ShelterScene extends BaseScene {
       ctx.fillRect(0, 0, w, h);
     }
 
-    // Screen-space HUD
+    // Screen-space HUD & virtual touch controls
     this._renderHud(ctx, w, h, palette, context);
+
+    context.input.joystick.render(ctx, {
+      canInteract: Boolean(this.player?.nearestInteractable),
+      isExhausted: Boolean(this.player?.isExhausted),
+    });
 
     if (this.showDebug) {
       this._renderDebugOverlay(ctx, context);
@@ -135,13 +184,174 @@ export class ShelterScene extends BaseScene {
     }
   }
 
+  _buildShelterStructures() {
+    const b = this.shelterBounds;
+    const wallT = 22;
+    const southDoorWidth = 110;
+    const southDoorLeft = b.x + b.width / 2 - southDoorWidth / 2;
+    const eastDoorHeight = 92;
+    const eastDoorTop = b.y + b.height / 2 - eastDoorHeight / 2;
+
+    const wallSegments = [
+      // North wall (full)
+      { x: b.x, y: b.y, width: b.width, height: wallT },
+      // West wall (full)
+      { x: b.x, y: b.y, width: wallT, height: b.height },
+      // South wall (split for doorway)
+      { x: b.x, y: b.y + b.height - wallT, width: southDoorLeft - b.x, height: wallT },
+      {
+        x: southDoorLeft + southDoorWidth,
+        y: b.y + b.height - wallT,
+        width: b.x + b.width - (southDoorLeft + southDoorWidth),
+        height: wallT,
+      },
+      // East wall (split for doorway)
+      { x: b.x + b.width - wallT, y: b.y, width: wallT, height: eastDoorTop - b.y },
+      {
+        x: b.x + b.width - wallT,
+        y: eastDoorTop + eastDoorHeight,
+        width: wallT,
+        height: b.y + b.height - (eastDoorTop + eastDoorHeight),
+      },
+      // Interior solid stations
+      { x: b.x + 56, y: b.y + 62, width: 108, height: 66 }, // Generator
+      { x: b.x + 345, y: b.y + 52, width: 110, height: 52 }, // Radio console
+      { x: b.x + b.width - 178, y: b.y + 66, width: 118, height: 54 }, // Supply crates
+    ];
+
+    for (const seg of wallSegments) {
+      this.colliders.push({ type: 'rect', ...seg, kind: 'building' });
+    }
+
+    // Exterior outbuildings
+    const outbuildings = [
+      new BuildingBlock({
+        x: 240,
+        y: 380,
+        width: 170,
+        height: 130,
+        label: 'TOOL SHED',
+      }),
+      new BuildingBlock({
+        x: 1500,
+        y: 260,
+        width: 190,
+        height: 120,
+        label: 'WATCHTOWER',
+      }),
+    ];
+
+    for (const bld of outbuildings) {
+      this.entities.add(bld);
+      this.colliders.push(bld.collider);
+    }
+  }
+
+  _buildExteriorObstacles() {
+    const treePositions = [
+      [150, 170, 1.15],
+      [330, 190, 0.95],
+      [510, 150, 1.1],
+      [820, 165, 1.0],
+      [1120, 145, 1.2],
+      [1390, 175, 0.95],
+      [1760, 180, 1.1],
+      [165, 670, 1.05],
+      [350, 770, 1.15],
+      [210, 930, 1.25],
+      [630, 910, 1.0],
+      [1290, 920, 1.15],
+      [1640, 820, 1.1],
+      [1780, 620, 1.0],
+      [1770, 940, 1.2],
+    ];
+
+    for (const [tx, ty, scale] of treePositions) {
+      const tree = this.entities.add(new TreeProp(tx, ty, scale));
+      this.colliders.push(tree.collider);
+    }
+
+    const rockPositions = [
+      [430, 260, 26],
+      [1040, 240, 22],
+      [460, 650, 24],
+      [1460, 660, 28],
+      [960, 890, 30],
+      [1520, 930, 24],
+      [140, 480, 25],
+    ];
+
+    for (const [rx, ry, radius] of rockPositions) {
+      const rock = this.entities.add(new RockProp(rx, ry, radius));
+      this.colliders.push(rock.collider);
+    }
+  }
+
+  _buildInteractables() {
+    const b = this.shelterBounds;
+    this.interactables = [
+      {
+        id: 'generator',
+        label: 'Generator',
+        x: b.x + 110,
+        y: b.y + 95,
+        interactRadius: 28,
+        onInteract: () => {
+          this.generatorOverdrive = !this.generatorOverdrive;
+          this._showToast(
+            this.generatorOverdrive
+              ? 'Generator Overdrive: ACTIVE'
+              : 'Generator Output: NORMAL'
+          );
+        },
+      },
+      {
+        id: 'radio',
+        label: 'Radio Console',
+        x: b.x + 400,
+        y: b.y + 78,
+        interactRadius: 24,
+        onInteract: () => {
+          this._showToast('Radio Scan: Severe storm cell moving east');
+        },
+      },
+      {
+        id: 'supplies',
+        label: 'Supply Depot',
+        x: b.x + b.width - 119,
+        y: b.y + 93,
+        interactRadius: 26,
+        onInteract: () => {
+          this._showToast('Supply Depot: 14 Rations, 3 Fuel Cells, 2 Medkits');
+        },
+      },
+      {
+        id: 'beacon',
+        label: 'Storm Beacon',
+        x: 1525,
+        y: 520,
+        interactRadius: 18,
+        onInteract: () => {
+          this.beaconActive = !this.beaconActive;
+          this._showToast(
+            this.beaconActive ? 'Perimeter Beacon: ONLINE' : 'Perimeter Beacon: STANDBY'
+          );
+        },
+      },
+    ];
+  }
+
+  _showToast(message) {
+    this.toastText = message;
+    this.toastTimer = 2.6;
+  }
+
   _renderWorldEnvironment(ctx, worldBounds, palette) {
-    // Exterior storm ground
     ctx.fillStyle = '#090f18';
     ctx.fillRect(0, 0, worldBounds.width, worldBounds.height);
 
-    // Subtle perimeter grid outside the shelter
-    ctx.strokeStyle = 'rgba(110, 155, 200, 0.06)';
+    // Subtle terrain grid
+    ctx.strokeStyle = 'rgba(110, 155, 200, 0.05)';
     ctx.lineWidth = 1;
     for (let x = 0; x <= worldBounds.width; x += 80) {
       ctx.beginPath();
@@ -156,38 +366,38 @@ export class ShelterScene extends BaseScene {
       ctx.stroke();
     }
 
-    // Perimeter beacon posts
-    ctx.fillStyle = palette.accentCyan;
-    const beacons = [
-      [340, 310],
-      [1580, 310],
-      [340, 830],
-      [1580, 830],
-    ];
-    for (const [bx, by] of beacons) {
-      ctx.beginPath();
-      ctx.arc(bx, by, 5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  _renderShelterStructure(ctx, palette) {
-    const b = this.shelterBounds;
-
-    // Reinforced outer shell
-    ctx.fillStyle = palette.shelterHull;
-    ctx.strokeStyle = palette.shelterTrim;
+    // Map boundary perimeter border
+    ctx.strokeStyle = 'rgba(229, 107, 111, 0.45)';
     ctx.lineWidth = 4;
+    ctx.strokeRect(4, 4, worldBounds.width - 8, worldBounds.height - 8);
+
+    // Dirt footpath out from South & East doorways
+    ctx.fillStyle = '#151d28';
+    ctx.fillRect(920, this.shelterBounds.y + this.shelterBounds.height - 8, 80, 140);
+    ctx.fillRect(this.shelterBounds.x + this.shelterBounds.width - 8, 495, 190, 72);
+
+    // Exterior Perimeter Beacon pedestal
+    ctx.fillStyle = '#253344';
+    ctx.strokeStyle = '#4e6885';
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(b.x - 16, b.y - 16, b.width + 32, b.height + 32, 12);
+    ctx.arc(1525, 520, 14, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    // Interior deck floor
+    ctx.fillStyle = this.beaconActive ? palette.accentCyan : '#4a5a6c';
+    ctx.beginPath();
+    ctx.arc(1525, 520, 6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  _renderShelterInterior(ctx, palette) {
+    const b = this.shelterBounds;
+
+    // Floor deck
     ctx.fillStyle = palette.shelterFloor;
     ctx.fillRect(b.x, b.y, b.width, b.height);
 
-    // Interior floor tiles
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
     ctx.lineWidth = 1;
     for (let x = b.x + 60; x < b.x + b.width; x += 60) {
@@ -197,66 +407,203 @@ export class ShelterScene extends BaseScene {
       ctx.stroke();
     }
 
-    // Upper bulkhead wall
-    ctx.fillStyle = '#151c26';
-    ctx.fillRect(b.x, b.y, b.width, 46);
-    ctx.fillStyle = '#2d3b4d';
-    ctx.fillRect(b.x, b.y + 44, b.width, 3);
+    // Reinforced shelter wall segments (drawn from building colliders inside shelter bounds)
+    ctx.fillStyle = palette.shelterHull;
+    ctx.strokeStyle = palette.shelterTrim;
+    ctx.lineWidth = 2;
+    for (const col of this.colliders) {
+      if (
+        col.type === 'rect' &&
+        col.x >= b.x &&
+        col.y >= b.y &&
+        col.x + col.width <= b.x + b.width &&
+        col.y + col.height <= b.y + b.height &&
+        (col.width === 22 || col.height === 22)
+      ) {
+        ctx.fillRect(col.x, col.y, col.width, col.height);
+        ctx.strokeRect(col.x, col.y, col.width, col.height);
+      }
+    }
 
-    // Generator station (left bay)
-    const genGlow = 0.2 + Math.sin(this.generatorPhase) * 0.06;
-    const rad = ctx.createRadialGradient(b.x + 110, b.y + 120, 8, b.x + 110, b.y + 120, 140);
+    // Generator glow & unit
+    const genGlow = (this.generatorOverdrive ? 0.34 : 0.2) + Math.sin(this.generatorPhase) * 0.06;
+    const rad = ctx.createRadialGradient(b.x + 110, b.y + 95, 8, b.x + 110, b.y + 95, 165);
     rad.addColorStop(0, `rgba(246, 179, 82, ${genGlow.toFixed(2)})`);
     rad.addColorStop(1, 'rgba(246, 179, 82, 0)');
     ctx.fillStyle = rad;
-    ctx.fillRect(b.x, b.y, 280, 260);
+    ctx.fillRect(b.x, b.y, 290, 260);
 
     ctx.fillStyle = '#2b394a';
-    ctx.strokeStyle = '#5c7694';
+    ctx.strokeStyle = this.generatorOverdrive ? palette.warmLantern : '#5c7694';
     ctx.lineWidth = 2;
-    ctx.fillRect(b.x + 60, b.y + 84, 100, 66);
-    ctx.strokeRect(b.x + 60, b.y + 84, 100, 66);
-
+    ctx.fillRect(b.x + 56, b.y + 62, 108, 66);
+    ctx.strokeRect(b.x + 56, b.y + 62, 108, 66);
     ctx.fillStyle = palette.warmLantern;
-    ctx.fillRect(b.x + 76, b.y + 102, 18, 10);
+    ctx.fillRect(b.x + 72, b.y + 82, 22, 10);
 
-    // Supply crates (right bay)
+    // Radio console
+    ctx.fillStyle = '#253445';
+    ctx.strokeStyle = '#58789c';
+    ctx.fillRect(b.x + 345, b.y + 52, 110, 52);
+    ctx.strokeRect(b.x + 345, b.y + 52, 110, 52);
+    ctx.fillStyle = palette.accentCyan;
+    ctx.fillRect(b.x + 362, b.y + 68, 28, 10);
+
+    // Supply crates
     ctx.fillStyle = '#334252';
-    ctx.fillRect(b.x + b.width - 156, b.y + 88, 48, 42);
-    ctx.fillRect(b.x + b.width - 100, b.y + 94, 42, 36);
     ctx.strokeStyle = '#53687e';
-    ctx.strokeRect(b.x + b.width - 156, b.y + 88, 48, 42);
-    ctx.strokeRect(b.x + b.width - 100, b.y + 94, 42, 36);
+    ctx.fillRect(b.x + b.width - 178, b.y + 66, 56, 54);
+    ctx.strokeRect(b.x + b.width - 178, b.y + 66, 56, 54);
+    ctx.fillRect(b.x + b.width - 114, b.y + 72, 54, 48);
+    ctx.strokeRect(b.x + b.width - 114, b.y + 72, 54, 48);
 
-    // Labels
-    ctx.fillStyle = 'rgba(229, 237, 247, 0.5)';
+    // Station labels
+    ctx.fillStyle = 'rgba(229, 237, 247, 0.55)';
     ctx.font = '600 11px Consolas, monospace';
-    ctx.fillText('GENERATOR BAY', b.x + 60, b.y + 170);
-    ctx.fillText('SUPPLY DEPOT', b.x + b.width - 156, b.y + 150);
+    ctx.fillText('GENERATOR', b.x + 74, b.y + 146);
+    ctx.fillText('RADIO CONSOLE', b.x + 354, b.y + 122);
+    ctx.fillText('SUPPLIES', b.x + b.width - 152, b.y + 138);
+  }
+
+  _renderInteractables(ctx, palette) {
+    const active = this.player?.nearestInteractable;
+    for (const item of this.interactables) {
+      if (active === item) {
+        ctx.save();
+        ctx.strokeStyle = palette.success;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.arc(item.x, item.y, (item.interactRadius ?? 20) + 18, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  _renderInteractionPrompt(ctx, palette) {
+    const target = this.player?.nearestInteractable;
+    if (!target) return;
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    const prompt = `[E] ${target.label}`;
+    ctx.font = '600 12px "Segoe UI", system-ui, sans-serif';
+    const boxW = ctx.measureText(prompt).width + 20;
+
+    ctx.fillStyle = 'rgba(8, 14, 22, 0.88)';
+    ctx.strokeStyle = palette.success;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(target.x - boxW / 2, target.y - 54, boxW, 24, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = palette.textPrimary;
+    ctx.fillText(prompt, target.x, target.y - 38);
+    ctx.restore();
+  }
+
+  _renderDebugColliders(ctx) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(229, 107, 111, 0.75)';
+    ctx.lineWidth = 1.5;
+    for (const col of this.colliders) {
+      if (col.type === 'circle') {
+        ctx.beginPath();
+        ctx.arc(col.x, col.y, col.radius, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        ctx.strokeRect(col.x, col.y, col.width, col.height);
+      }
+    }
+
+    // Player collider + interaction range
+    ctx.strokeStyle = '#5cd69c';
+    ctx.beginPath();
+    ctx.arc(this.player.x, this.player.y, this.player.radius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(110, 198, 255, 0.4)';
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.arc(this.player.x, this.player.y, this.player.interactionRange, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
   }
 
   _renderHud(ctx, w, h, palette, context) {
+    const player = this.player;
+    const staminaPct = player ? player.stamina / player.maxStamina : 1;
+
     ctx.save();
 
-    // Top-left status card
-    ctx.fillStyle = 'rgba(10, 16, 26, 0.78)';
-    ctx.strokeStyle = 'rgba(110, 198, 255, 0.25)';
+    // Top-left status & stamina panel
+    ctx.fillStyle = 'rgba(10, 16, 26, 0.82)';
+    ctx.strokeStyle = 'rgba(110, 198, 255, 0.28)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(18, 18, 290, 74, 8);
+    ctx.roundRect(18, 18, 326, 104, 8);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = palette.accentCyan;
     ctx.font = '600 12px Consolas, monospace';
-    ctx.fillText('STORM SHELTER // PHASE 01', 34, 42);
+    ctx.fillText('STORM SHELTER // PHASE 02', 34, 40);
 
     ctx.fillStyle = palette.textPrimary;
-    ctx.font = '500 14px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText(`FPS: ${context.loop.fps || '--'}   |   Entities: ${this.entities.count}`, 34, 68);
+    ctx.font = '500 13px "Segoe UI", system-ui, sans-serif';
+    const stateLabel = player ? `${player.animState.toUpperCase()} (${player.facing.toUpperCase()})` : '--';
+    ctx.fillText(`FPS: ${context.loop.fps || '--'}   |   State: ${stateLabel}`, 34, 62);
+
+    // Stamina label & bar
+    ctx.fillStyle = player?.isExhausted ? palette.danger : palette.textMuted;
+    ctx.font = '600 11px Consolas, monospace';
+    ctx.fillText(
+      player?.isExhausted
+        ? `STAMINA EXHAUSTED (${Math.round(player.stamina)}%)`
+        : `STAMINA ${Math.round(staminaPct * 100)}%`,
+      34,
+      84
+    );
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+    ctx.beginPath();
+    ctx.roundRect(34, 92, 294, 12, 4);
+    ctx.fill();
+
+    ctx.fillStyle = player?.isExhausted
+      ? palette.danger
+      : player?.isSprinting
+        ? palette.warmLantern
+        : palette.success;
+    ctx.beginPath();
+    ctx.roundRect(34, 92, Math.max(0, 294 * staminaPct), 12, 4);
+    ctx.fill();
+
+    // Interaction toast banner
+    if (this.toastTimer > 0 && this.toastText) {
+      const alpha = Math.min(1, this.toastTimer * 1.5);
+      ctx.globalAlpha = alpha;
+      ctx.font = '600 14px "Segoe UI", system-ui, sans-serif';
+      const tw = ctx.measureText(this.toastText).width + 36;
+      ctx.fillStyle = 'rgba(12, 20, 34, 0.9)';
+      ctx.strokeStyle = palette.accentCyan;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(w / 2 - tw / 2, 22, tw, 36, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = palette.textPrimary;
+      ctx.fillText(this.toastText, w / 2, 45);
+      ctx.textAlign = 'left';
+      ctx.globalAlpha = 1;
+    }
 
     // Bottom controls bar
-    ctx.fillStyle = 'rgba(10, 16, 26, 0.72)';
+    ctx.fillStyle = 'rgba(10, 16, 26, 0.74)';
     ctx.beginPath();
     ctx.roundRect(18, h - 46, w - 36, 30, 6);
     ctx.fill();
@@ -264,7 +611,7 @@ export class ShelterScene extends BaseScene {
     ctx.fillStyle = palette.textMuted;
     ctx.font = '400 13px "Segoe UI", system-ui, sans-serif';
     ctx.fillText(
-      'Move: WASD / Arrows   |   Sprint: Shift   |   Thunder Shake: R   |   Debug: F3 / Tab   |   Pause: P / Esc   |   Title: M',
+      'Move: WASD / Arrows   |   Run: Shift   |   Interact: E   |   Touch UI: V   |   Debug: F3   |   Pause: P / Esc   |   Title: M',
       32,
       h - 26
     );
@@ -280,25 +627,25 @@ export class ShelterScene extends BaseScene {
     const lines = [
       `FPS: ${loop.fps} (${loop.frameTimeMs.toFixed(1)} ms) | Ticks: ${loop.tickCount}`,
       `Logical: ${context.config.logicalWidth}x${context.config.logicalHeight} | Backing: ${layout.backingWidth}x${layout.backingHeight} | DPR: ${layout.effectiveDpr}`,
-      `CSS Size: ${layout.cssWidth}x${layout.cssHeight} | Entities: ${this.entities.count}`,
-      `Player: (${Math.round(this.player.x)}, ${Math.round(this.player.y)}) | Camera: (${Math.round(camera.x)}, ${Math.round(camera.y)})`,
-      `Pointer Logical: (${Math.round(input.pointer.x)}, ${Math.round(input.pointer.y)}) | World: (${Math.round(worldPointer.x)}, ${Math.round(worldPointer.y)})`,
-      `Active Keys: ${input.getActiveKeys().join(', ') || 'none'}`,
+      `Player: (${Math.round(this.player.x)}, ${Math.round(this.player.y)}) | Vel: (${Math.round(this.player.vx)}, ${Math.round(this.player.vy)}) | Stamina: ${this.player.stamina.toFixed(1)}`,
+      `Anim: ${this.player.animState} | Facing: ${this.player.facing} | Colliders: ${this.colliders.length} | Entities: ${this.entities.count}`,
+      `Camera: (${Math.round(camera.x)}, ${Math.round(camera.y)}) | Pointer World: (${Math.round(worldPointer.x)}, ${Math.round(worldPointer.y)})`,
+      `Joystick: (${input.joystick.vector.x.toFixed(2)}, ${input.joystick.vector.y.toFixed(2)}) | Keys: ${input.getActiveKeys().join(', ') || 'none'}`,
     ];
 
     ctx.save();
-    ctx.fillStyle = 'rgba(6, 10, 18, 0.86)';
+    ctx.fillStyle = 'rgba(6, 10, 18, 0.88)';
     ctx.strokeStyle = 'rgba(110, 198, 255, 0.4)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(18, 104, 520, 146, 8);
+    ctx.roundRect(18, 134, 620, 146, 8);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = '#9cd2ff';
     ctx.font = '400 12px Consolas, monospace';
     lines.forEach((line, index) => {
-      ctx.fillText(line, 32, 128 + index * 21);
+      ctx.fillText(line, 32, 158 + index * 21);
     });
     ctx.restore();
   }

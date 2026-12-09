@@ -1,9 +1,9 @@
 /**
- * Central configuration constants for Storm Shelter (Phase 1 Foundation).
+ * Central configuration constants for Storm Shelter.
  */
 export const GAME_CONFIG = Object.freeze({
   title: 'Storm Shelter',
-  phaseLabel: 'PHASE 01 — FOUNDATION',
+  phaseLabel: 'PHASE 02 — PLAYER MOVEMENT & ANIMATION',
   logicalWidth: 1280,
   logicalHeight: 720,
   maxDpr: 2,
@@ -12,6 +12,19 @@ export const GAME_CONFIG = Object.freeze({
   worldBounds: {
     width: 1920,
     height: 1080,
+  },
+  player: {
+    radius: 15,
+    walkSpeed: 215,
+    runSpeed: 345,
+    acceleration: 1850,
+    deceleration: 2100,
+    maxStamina: 100,
+    staminaDrainPerSec: 28,
+    staminaRegenPerSec: 18,
+    staminaRegenDelay: 0.65,
+    sprintResumeThreshold: 20,
+    interactionRange: 76,
   },
   palette: {
     skyTop: '#070c16',

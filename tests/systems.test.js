@@ -8,10 +8,13 @@ import { InputManager } from '../src/systems/InputManager.js';
 import { SceneManager } from '../src/systems/SceneManager.js';
 import { EntityManager } from '../src/systems/EntityManager.js';
 import { Camera2D } from '../src/systems/Camera2D.js';
+import { CollisionSystem } from '../src/systems/CollisionSystem.js';
+import { VirtualJoystick } from '../src/systems/VirtualJoystick.js';
 import { Game } from '../src/core/Game.js';
 import { Entity } from '../src/entities/Entity.js';
 import { Survivor } from '../src/entities/Survivor.js';
 import { WeatherParticle } from '../src/entities/WeatherParticle.js';
+import { TreeProp, RockProp, BuildingBlock } from '../src/entities/WorldProp.js';
 
 test('computeCanvasLayout preserves 16:9 aspect ratio and clamps DPR', () => {
   const wide = computeCanvasLayout(1920, 800, 1280, 720, 3, 2);
@@ -219,6 +222,7 @@ function createMockCanvasContext() {
     fillStyle: '',
     strokeStyle: '',
     lineWidth: 1,
+    globalAlpha: 1,
     font: '',
     textAlign: 'left',
     save: noop,
@@ -226,10 +230,12 @@ function createMockCanvasContext() {
     scale: noop,
     translate: noop,
     setTransform: noop,
+    setLineDash: noop,
     clearRect: noop,
     fillRect: noop,
     strokeRect: noop,
     fillText: noop,
+    measureText: (text) => ({ width: String(text).length * 7 }),
     beginPath: noop,
     closePath: noop,
     moveTo: noop,
@@ -243,6 +249,122 @@ function createMockCanvasContext() {
     createRadialGradient: () => gradient,
   };
 }
+
+test('CollisionSystem blocks trees, rocks, buildings, and map boundaries with sliding', () => {
+  const tree = new TreeProp(200, 200, 1);
+  const rock = new RockProp(300, 200, 24);
+  const building = new BuildingBlock({ x: 400, y: 150, width: 100, height: 100 });
+  const colliders = [tree.collider, rock.collider, building.collider];
+  const bounds = { minX: 15, maxX: 600, minY: 15, maxY: 600 };
+
+  // Overlapping tree pushes out
+  const treeRes = CollisionSystem.resolveMovement(205, 200, 15, colliders, bounds);
+  assert.ok(treeRes.collided);
+  assert.ok(Math.hypot(treeRes.x - tree.x, treeRes.y - tree.y) >= 15 + tree.collider.radius - 1e-5);
+
+  // Overlapping rock pushes out
+  const rockRes = CollisionSystem.resolveMovement(305, 200, 15, colliders, bounds);
+  assert.ok(rockRes.collided);
+  assert.ok(Math.hypot(rockRes.x - rock.x, rockRes.y - rock.y) >= 15 + rock.collider.radius - 1e-5);
+
+  // Overlapping building pushes out along nearest edge
+  const bldRes = CollisionSystem.resolveMovement(405, 200, 15, colliders, bounds);
+  assert.ok(bldRes.collided);
+  assert.ok(bldRes.x <= building.x - 15 + 1e-5);
+
+  // Map boundaries clamp
+  const boundRes = CollisionSystem.resolveMovement(-20, 700, 15, colliders, bounds);
+  assert.equal(boundRes.x, 15);
+  assert.equal(boundRes.y, 600);
+  assert.equal(boundRes.collided, true);
+});
+
+test('Survivor handles 4-dir animation states, stamina drain/exhaustion/regen, and interaction range', () => {
+  const input = new InputManager(null, null, null);
+  const events = new EventBus();
+  const colliders = [new BuildingBlock({ x: 1500, y: 0, width: 80, height: 200 }).collider];
+  let interacted = 0;
+  const interactables = [
+    { id: 'gen', x: 140, y: 100, interactRadius: 20, onInteract: () => { interacted += 1; } },
+  ];
+
+  const survivor = new Survivor(100, 100, {
+    walkBounds: { minX: 20, maxX: 2000, minY: 20, maxY: 500 },
+    colliders,
+  });
+
+  // Walk up with ArrowUp
+  input.pressKey('ArrowUp');
+  survivor.update(0.1, { input, interactables, events });
+  assert.equal(survivor.facing, 'up');
+  assert.equal(survivor.animState, 'walk');
+
+  // Sprint right with ShiftLeft + KeyD: starts in 'run', then exhausts stamina into 'walk'
+  input.releaseKey('ArrowUp');
+  input.pressKey('KeyD');
+  input.pressKey('ShiftLeft');
+  survivor.update(0.15, { input, interactables, events });
+  assert.equal(survivor.facing, 'right');
+  assert.equal(survivor.animState, 'run');
+
+  for (let i = 0; i < 80; i += 1) {
+    survivor.update(0.05, { input, interactables, events });
+  }
+  assert.equal(survivor.isExhausted, true);
+  assert.equal(survivor.stamina, 0);
+  assert.equal(survivor.animState, 'walk'); // Cannot sprint while exhausted
+
+  // Keep moving into building at x=1500 and confirm collision stops the player
+  for (let i = 0; i < 40; i += 1) {
+    survivor.update(0.05, { input, interactables, events });
+  }
+  assert.ok(survivor.x <= 1500 - survivor.radius + 0.01);
+
+  // Stop moving to regenerate stamina
+  input.releaseKey('KeyD');
+  input.releaseKey('ShiftLeft');
+  for (let i = 0; i < 40; i += 1) {
+    survivor.update(0.1, { input, interactables, events });
+  }
+  assert.equal(survivor.isExhausted, false);
+  assert.ok(survivor.stamina > 20);
+
+  // Trigger interaction when within range
+  survivor.x = 120;
+  survivor.y = 100;
+  input.pressKey('KeyE');
+  survivor.update(0.016, { input, interactables, events });
+  assert.equal(interacted, 1);
+});
+
+test('VirtualJoystick supports touch auto-enable, analog stick, and RUN/ACT buttons', () => {
+  const stick = new VirtualJoystick();
+  assert.equal(stick.visible, false);
+
+  // Touch down in stick zone activates virtual controls and steers right
+  const consumed = stick.handlePointerDown(132, 570, 1, 'touch');
+  assert.equal(consumed, true);
+  assert.equal(stick.visible, true);
+
+  stick.handlePointerMove(188, 570, 1);
+  assert.ok(stick.vector.x > 0.9);
+  assert.equal(Math.round(stick.vector.y), 0);
+
+  // Simultaneous multi-touch on Sprint (RUN) and Interact (ACT)
+  assert.equal(stick.handlePointerDown(1164, 582, 2, 'touch'), true);
+  assert.equal(stick.sprintDown, true);
+  assert.equal(stick.handlePointerDown(1068, 618, 3, 'touch'), true);
+  assert.equal(stick.interactPressed, true);
+
+  stick.endFrame();
+  assert.equal(stick.interactPressed, false);
+
+  stick.handlePointerUp(1);
+  stick.handlePointerUp(2);
+  stick.handlePointerUp(3);
+  assert.deepEqual(stick.vector, { x: 0, y: 0 });
+  assert.equal(stick.sprintDown, false);
+});
 
 test('Game boots, renders TitleScene, transitions to ShelterScene, and handles input & resize', () => {
   const ctx = createMockCanvasContext();
@@ -304,13 +426,15 @@ test('Game boots, renders TitleScene, transitions to ShelterScene, and handles i
   const shelterScene = game.scenes.currentScene;
   const startX = shelterScene.player.x;
 
-  // Move survivor right, toggle debug overlay, trigger thunder shake, and pause
+  // Move survivor right, toggle debug overlay & virtual joystick, trigger thunder shake, and pause
   game.input.pressKey('KeyD');
   game.input.pressKey('F3');
+  game.input.pressKey('KeyV');
   game.input.pressKey('KeyR');
   nowMs += 50;
   game.loop.step(nowMs);
   assert.equal(shelterScene.showDebug, true);
+  assert.equal(game.input.joystick.visible, true);
   assert.ok(shelterScene.player.x > startX);
 
   game.input.pressKey('KeyP');

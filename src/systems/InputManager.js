@@ -1,3 +1,5 @@
+import { VirtualJoystick } from './VirtualJoystick.js';
+
 const PREVENT_DEFAULT_CODES = new Set([
   'ArrowUp',
   'ArrowDown',
@@ -8,7 +10,7 @@ const PREVENT_DEFAULT_CODES = new Set([
 ]);
 
 /**
- * Unified keyboard and pointer input manager with per-frame edge detection.
+ * Unified keyboard, pointer, and mobile virtual joystick input manager.
  */
 export class InputManager {
   /**
@@ -25,6 +27,8 @@ export class InputManager {
     this._keysPressed = new Set();
     this._keysReleased = new Set();
 
+    this.joystick = new VirtualJoystick();
+
     this.pointer = {
       x: 0,
       y: 0,
@@ -33,6 +37,7 @@ export class InputManager {
       wasPressed: false,
       wasReleased: false,
       button: 0,
+      type: 'mouse',
     };
 
     this._attached = false;
@@ -62,6 +67,7 @@ export class InputManager {
       this.canvas.addEventListener('pointermove', this._onPointerMove);
       this.canvas.addEventListener('pointerdown', this._onPointerDown);
       this.canvas.addEventListener('pointerup', this._onPointerUp);
+      this.canvas.addEventListener('pointercancel', this._onPointerUp);
       this.canvas.addEventListener('pointerleave', this._onPointerLeave);
     }
   }
@@ -83,6 +89,7 @@ export class InputManager {
       this.canvas.removeEventListener('pointermove', this._onPointerMove);
       this.canvas.removeEventListener('pointerdown', this._onPointerDown);
       this.canvas.removeEventListener('pointerup', this._onPointerUp);
+      this.canvas.removeEventListener('pointercancel', this._onPointerUp);
       this.canvas.removeEventListener('pointerleave', this._onPointerLeave);
     }
   }
@@ -112,7 +119,7 @@ export class InputManager {
   }
 
   /**
-   * Returns a normalized 2D directional vector from WASD / Arrow keys.
+   * Returns a clamped 2D directional vector combining WASD, Arrow keys, and virtual joystick.
    * @returns {{ x: number, y: number }}
    */
   getMovementVector() {
@@ -124,13 +131,34 @@ export class InputManager {
     if (this.isKeyDown('KeyW') || this.isKeyDown('ArrowUp')) y -= 1;
     if (this.isKeyDown('KeyS') || this.isKeyDown('ArrowDown')) y += 1;
 
-    if (x !== 0 && y !== 0) {
-      const inv = 1 / Math.SQRT2;
-      x *= inv;
-      y *= inv;
+    if (x !== 0 || y !== 0) {
+      const mag = Math.hypot(x, y);
+      return { x: x / mag, y: y / mag };
     }
 
-    return { x, y };
+    if (this.joystick.vector.x !== 0 || this.joystick.vector.y !== 0) {
+      return { x: this.joystick.vector.x, y: this.joystick.vector.y };
+    }
+
+    return { x: 0, y: 0 };
+  }
+
+  /**
+   * Returns true while sprint is held via Shift or mobile RUN button.
+   */
+  isSprintDown() {
+    return (
+      this.isKeyDown('ShiftLeft') ||
+      this.isKeyDown('ShiftRight') ||
+      this.joystick.sprintDown
+    );
+  }
+
+  /**
+   * Returns true on the frame Interact is triggered via E or mobile ACT button.
+   */
+  wasInteractPressed() {
+    return this.wasKeyPressed('KeyE') || this.joystick.interactPressed;
   }
 
   /**
@@ -149,6 +177,7 @@ export class InputManager {
     this._keysReleased.clear();
     this.pointer.wasPressed = false;
     this.pointer.wasReleased = false;
+    this.joystick.endFrame();
   }
 
   /**
@@ -161,6 +190,7 @@ export class InputManager {
     this.pointer.isDown = false;
     this.pointer.wasPressed = false;
     this.pointer.wasReleased = false;
+    this.joystick.reset();
   }
 
   /**
@@ -196,30 +226,44 @@ export class InputManager {
     this.releaseKey(event.code);
   }
 
-  _updatePointerCoords(event) {
+  _mapCoords(event) {
     if (this.scaler && typeof this.scaler.clientToLogical === 'function') {
-      const mapped = this.scaler.clientToLogical(event.clientX, event.clientY);
-      this.pointer.x = mapped.x;
-      this.pointer.y = mapped.y;
-      this.pointer.inside = mapped.inside;
-    } else {
-      this.pointer.x = event.clientX;
-      this.pointer.y = event.clientY;
-      this.pointer.inside = true;
+      return this.scaler.clientToLogical(event.clientX, event.clientY);
     }
+    return { x: event.clientX, y: event.clientY, inside: true };
   }
 
   _handlePointerMove(event) {
-    this._updatePointerCoords(event);
+    const mapped = this._mapCoords(event);
+    this.pointer.x = mapped.x;
+    this.pointer.y = mapped.y;
+    this.pointer.inside = mapped.inside;
+    this.pointer.type = event.pointerType ?? 'mouse';
+
+    this.joystick.handlePointerMove(mapped.x, mapped.y, event.pointerId ?? 0);
   }
 
   _handlePointerDown(event) {
-    this._updatePointerCoords(event);
-    if (!this.pointer.isDown) {
-      this.pointer.wasPressed = true;
+    const mapped = this._mapCoords(event);
+    this.pointer.x = mapped.x;
+    this.pointer.y = mapped.y;
+    this.pointer.inside = mapped.inside;
+    this.pointer.type = event.pointerType ?? 'mouse';
+
+    const consumed = this.joystick.handlePointerDown(
+      mapped.x,
+      mapped.y,
+      event.pointerId ?? 0,
+      this.pointer.type
+    );
+
+    if (!consumed) {
+      if (!this.pointer.isDown) {
+        this.pointer.wasPressed = true;
+      }
+      this.pointer.isDown = true;
+      this.pointer.button = event.button ?? 0;
     }
-    this.pointer.isDown = true;
-    this.pointer.button = event.button ?? 0;
 
     if (this.canvas && typeof this.canvas.focus === 'function') {
       this.canvas.focus({ preventScroll: true });
@@ -227,7 +271,13 @@ export class InputManager {
   }
 
   _handlePointerUp(event) {
-    this._updatePointerCoords(event);
+    const mapped = this._mapCoords(event);
+    this.pointer.x = mapped.x;
+    this.pointer.y = mapped.y;
+    this.pointer.inside = mapped.inside;
+
+    this.joystick.handlePointerUp(event.pointerId ?? 0);
+
     if (this.pointer.isDown) {
       this.pointer.wasReleased = true;
     }
