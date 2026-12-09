@@ -103,7 +103,7 @@ export const GAME_CONFIG = Object.freeze({
         sunWarmth: 0,
         lightningFreq: 1.0,
         leafRate: 1.5,
-        stormDps: 5.5,
+        stormDps: 3.8,
       },
     },
   },

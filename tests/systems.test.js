@@ -18,6 +18,7 @@ import { ConstructionSystem } from '../src/systems/ConstructionSystem.js';
 import { StructuralSystem } from '../src/systems/StructuralSystem.js';
 import { StormSystem } from '../src/systems/StormSystem.js';
 import { WeatherSystem } from '../src/systems/WeatherSystem.js';
+import { StormPhysicsSystem } from '../src/systems/StormPhysicsSystem.js';
 import { Game } from '../src/core/Game.js';
 import { Entity } from '../src/entities/Entity.js';
 import { Survivor } from '../src/entities/Survivor.js';
@@ -1496,4 +1497,115 @@ test('ShelterScene KeyT cycles all 6 weather conditions and returns to auto-sync
   assert.equal(scene._weatherManualMode, false);
 
   game.destroy();
+});
+
+test('StormPhysicsSystem models directional wind pressure, wall failure, roof leaks, flooding, and falling hazards', () => {
+  const events = new EventBus();
+  const inventory = new InventorySystem(events);
+  const structural = new StructuralSystem(inventory, events);
+  const construction = new ConstructionSystem(inventory, events, undefined, {
+    gridSize: 56,
+    maxBuildRange: 500,
+    structural,
+  });
+  const weather = new WeatherSystem(events);
+  const stormPhysics = new StormPhysicsSystem(structural, events);
+  stormPhysics.initEnvironment([{ x: 900, y: 900, rx: 140, ry: 95 }], []);
+
+  const entities = new EntityManager();
+  const colliders = [];
+  const interactables = [];
+  const player = new Survivor(450, 450, {
+    walkBounds: { minX: 0, maxX: 3200, minY: 0, maxY: 2200 },
+  });
+  const ctxObj = {
+    player,
+    entities,
+    colliders,
+    interactables,
+    structural,
+    weather,
+    stormPhysics,
+    placedPieces: construction.placedPieces,
+    worldBounds: { width: 3200, height: 2200 },
+  };
+
+  inventory.addBundle({ wooden_planks: 40, wood: 30, stone: 20, leaves: 16, rope: 16 });
+  inventory.unlockOrUpgradeTool('stone_hammer', { name: 'Stone Hammer', unlocked: true });
+
+  // Directional wind pressure: broadside vertical wall (90deg) vs parallel horizontal wall (0deg) under West wind
+  const broadsideWall = construction.placePiece('wooden_wall', 4, 4, 90, ctxObj).piece;
+  const parallelWall = construction.placePiece('wooden_wall', 6, 4, 0, ctxObj).piece;
+  const broadPressure = stormPhysics.computeWindPressureFactor(
+    broadsideWall,
+    -350,
+    0,
+    construction.placedPieces
+  );
+  const parallelPressure = stormPhysics.computeWindPressureFactor(
+    parallelWall,
+    -350,
+    0,
+    construction.placedPieces
+  );
+  assert.ok(broadPressure > parallelPressure * 1.5);
+
+  // Weak unsupported roof at (4, 7) vs strong reinforced shelter room at (10, 10)
+  const weakRoof = construction.placePiece('roof_panel', 4, 7, 0, ctxObj).piece;
+
+  player.x = 588;
+  player.y = 588;
+  construction.placePiece('wooden_foundation', 10, 10, 0, ctxObj);
+  construction.placePiece('wooden_wall', 10, 10, 0, ctxObj);
+  construction.placePiece('wooden_wall', 10, 10, 90, ctxObj);
+  construction.placePiece('wooden_wall', 10, 10, 270, ctxObj);
+  construction.placePiece('wooden_door', 10, 10, 180, ctxObj);
+  construction.placePiece('reinforcement_support', 10, 10, 0, ctxObj);
+  const strongRoof = construction.placePiece('roof_panel', 10, 10, 0, ctxObj).piece;
+
+  // Scenario 1: 28s severe thunderstorm collapses weak wall & weak roof while strong shelter survives
+  weather.setCondition('thunderstorm', true);
+  for (let i = 0; i < 140; i += 1) {
+    weather.update(0.2);
+    stormPhysics.update(0.2, ctxObj);
+  }
+  assert.equal(broadsideWall.destroyed, true);
+  assert.equal(broadsideWall.collider.disabled, true);
+  assert.equal(weakRoof.destroyed, true);
+  assert.equal(strongRoof.destroyed, false);
+  assert.ok(strongRoof.healthRatio > 0.55);
+
+  // Scenario 2: Roof damage causes water leakage; flooding slows wading outside while dry roof protects interior
+  strongRoof.takeDamage(strongRoof.maxHealth * 0.45); // drops below 70% threshold
+  weather.setCondition('heavy_rain', true);
+  stormPhysics.update(0.2, ctxObj);
+  assert.equal(strongRoof.isLeaking, true);
+  assert.equal(stormPhysics.activeLeaks.length, 1);
+
+  // Repair roof -> leaks stop and covered foundation stays dry even when floodLevel is high
+  structural.repairPiece(strongRoof, {});
+  stormPhysics.floodLevel = 0.8;
+  stormPhysics.floodPools.forEach((p) => { p.level = 0.8; });
+  stormPhysics.update(0.2, ctxObj);
+  assert.equal(strongRoof.isLeaking, false);
+  assert.equal(stormPhysics.getFloodDepthAt(strongRoof.x, strongRoof.y, construction.placedPieces), 0);
+
+  // Outside at flooded pond bank (900, 900) triggers wading slowdown
+  const bankDepth = stormPhysics.getFloodDepthAt(900, 900, construction.placedPieces);
+  assert.ok(bankDepth > 0.4);
+  player.x = 900;
+  player.y = 900;
+  const input = new InputManager(null, null, null);
+  input.pressKey('KeyD');
+  player.update(0.1, { ...ctxObj, input });
+  assert.equal(player.isWading, true);
+
+  // Scenario 3: Falling environmental hazard hits exposed player and drains stamina
+  player.stamina = 100;
+  const hazard = stormPhysics.spawnFallingHazard(player.x, player.y, 'branch');
+  for (let i = 0; i < 10; i += 1) {
+    stormPhysics.update(0.15, ctxObj);
+  }
+  assert.equal(hazard.impacted, true);
+  assert.ok(player.stamina < 100);
 });

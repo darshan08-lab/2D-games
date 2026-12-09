@@ -73,6 +73,7 @@ export class Survivor extends Entity {
     this.idlePhase = 0;
     this.isMoving = false;
     this.isSprinting = false;
+    this.isWading = false;
     this.equippedToolId = 'hands';
 
     this.gatherState = {
@@ -198,8 +199,15 @@ export class Survivor extends Entity {
       }
     }
 
+    // Check floodwater wading drag
+    const floodDepth = context.stormPhysics
+      ? context.stormPhysics.getFloodDepthAt(this.x, this.y, context.placedPieces ?? [])
+      : 0;
+    this.isWading = floodDepth > 0.22;
+    const wadeMult = this.isWading ? 1 - floodDepth * 0.28 : 1;
+
     // Smooth acceleration & deceleration
-    const maxSpeed = this.isSprinting ? this.runSpeed : this.walkSpeed;
+    const maxSpeed = (this.isSprinting ? this.runSpeed : this.walkSpeed) * wadeMult;
     const targetVx = move.x * maxSpeed;
     const targetVy = move.y * maxSpeed;
 
@@ -541,6 +549,7 @@ export class Survivor extends Entity {
       radius: (2.5 + Math.random() * 2) * scale,
       life: 0.28,
       maxLife: 0.28,
+      isSplash: this.isWading,
     });
   }
 
@@ -548,7 +557,7 @@ export class Survivor extends Entity {
     for (let i = this._dustPuffs.length - 1; i >= 0; i -= 1) {
       const p = this._dustPuffs[i];
       p.life -= dt;
-      p.radius += dt * 10;
+      p.radius += dt * (p.isSplash ? 16 : 10);
       if (p.life <= 0) {
         this._dustPuffs.splice(i, 1);
       }
@@ -559,11 +568,19 @@ export class Survivor extends Entity {
     if (this._dustPuffs.length === 0) return;
     ctx.save();
     for (const p of this._dustPuffs) {
-      const alpha = Math.max(0, (p.life / p.maxLife) * 0.32);
-      ctx.fillStyle = `rgba(176, 198, 222, ${alpha.toFixed(2)})`;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-      ctx.fill();
+      const alpha = Math.max(0, (p.life / p.maxLife) * (p.isSplash ? 0.48 : 0.32));
+      if (p.isSplash) {
+        ctx.strokeStyle = `rgba(110, 198, 255, ${alpha.toFixed(2)})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = `rgba(176, 198, 222, ${alpha.toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     ctx.restore();
   }

@@ -113,6 +113,8 @@ export class ShelterPiece extends Entity {
 
     this.supportScore = 1;
     this.isUnstable = false;
+    this.isLeaking = false;
+    this.leakIntensity = 0;
 
     this.animTime = (this.gridX * 0.7 + this.gridY * 1.1) % (Math.PI * 2);
     this.damageShakeTimer = 0;
@@ -428,6 +430,13 @@ export class ShelterPiece extends Entity {
         ctx.textAlign = 'center';
         ctx.fillText('!', r.x + r.width / 2, by - 3);
         ctx.textAlign = 'left';
+      }
+
+      if (this.isLeaking) {
+        ctx.fillStyle = '#6ec6ff';
+        ctx.beginPath();
+        ctx.arc(r.x + r.width - 7, r.y + 7, 3, 0, Math.PI * 2);
+        ctx.fill();
       }
     }
   }

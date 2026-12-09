@@ -631,24 +631,26 @@ export class PondEntity extends Entity {
     };
   }
 
-  update(dt) {
+  update(dt, context = {}) {
+    this._floodSwell = (context.stormPhysics?.floodLevel ?? 0) * 14;
     for (const rp of this.ripples) {
       rp.phase = (rp.phase + dt * 0.7) % 1;
     }
   }
 
   render(ctx) {
+    const swell = this._floodSwell ?? 0;
     ctx.save();
     ctx.translate(this.x, this.y);
 
     ctx.fillStyle = '#25211b';
     ctx.beginPath();
-    ctx.ellipse(0, 0, this.rx + 18, this.ry + 15, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, this.rx + 18 + swell, this.ry + 15 + swell, 0, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = '#18374b';
     ctx.beginPath();
-    ctx.ellipse(0, 0, this.rx, this.ry, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, this.rx + swell * 0.75, this.ry + swell * 0.75, 0, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = '#0f2536';

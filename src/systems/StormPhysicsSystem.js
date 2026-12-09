@@ -1,0 +1,460 @@
+/**
+ * Simulates physical storm forces on shelter components and the environment:
+ * - Directional wind pressure (broadside vs parallel walls + upwind shielding)
+ * - Heavy rainfall load, roof damage & water leakage
+ * - Wall failure & structural collapse propagation
+ * - Ground & unroofed-interior flooding (with wading slowdown)
+ * - Falling environmental hazards (storm-snapped branches & loose rocks)
+ */
+export class StormPhysicsSystem {
+  /**
+   * @param {import('./StructuralSystem.js').StructuralSystem} structural
+   * @param {import('./EventBus.js').EventBus | null} [events=null]
+   */
+  constructor(structural, events = null) {
+    this.structural = structural;
+    this.events = events;
+
+    this.floodLevel = 0; // Global surface flood intensity [0..1]
+    this.floodPools = []; // { x, y, rx, ry, level, isShelterInterior }
+    this.activeLeaks = []; // { x, y, intensity, piece }
+    this.fallingHazards = []; // { x, y, z, vz, radius, kind, warnTimer, impacted, life }
+    this.leakDrops = []; // Visual drip droplets under leaking roofs
+
+    this._hazardSpawnTimer = 5.0;
+    this._leakFxTimer = 0;
+  }
+
+  /**
+   * Initializes flood basins from pond locations and muddy low ground.
+   * @param {Array<{ x: number, y: number, rx: number, ry: number }>} ponds
+   * @param {Array<{ x: number, y: number, rx: number, ry: number }>} [mudZones=[]]
+   */
+  initEnvironment(ponds = [], mudZones = []) {
+    this.floodPools = [];
+    this.activeLeaks = [];
+    this.fallingHazards = [];
+    this.leakDrops = [];
+    this.floodLevel = 0;
+
+    for (const p of ponds) {
+      this.floodPools.push({
+        x: p.x,
+        y: p.y,
+        rx: p.rx + 48,
+        ry: p.ry + 40,
+        level: 0,
+        kind: 'pond_overflow',
+      });
+    }
+
+    for (const m of mudZones.slice(0, 4)) {
+      this.floodPools.push({
+        x: m.x,
+        y: m.y,
+        rx: m.rx * 0.65,
+        ry: m.ry * 0.65,
+        level: 0,
+        kind: 'mud_basin',
+      });
+    }
+  }
+
+  /**
+   * Computes directional wind pressure multiplier [0.45 .. 1.65] for a shelter piece
+   * given incoming wind direction (windVx, windVy) and upwind shielding.
+   *
+   * @param {import('../entities/ShelterPiece.js').ShelterPiece} piece
+   * @param {number} windVx
+   * @param {number} windVy
+   * @param {Array<import('../entities/ShelterPiece.js').ShelterPiece>} allPieces
+   */
+  computeWindPressureFactor(piece, windVx, windVy, allPieces = []) {
+    const speed = Math.hypot(windVx, windVy);
+    if (speed < 1e-3) return 1.0;
+
+    const wdx = windVx / speed;
+    const wdy = windVy / speed;
+    const speedFactor = Math.min(1.6, Math.max(0.2, speed / 260));
+
+    // Barriers (walls/doors) experience higher pressure when broadside to wind
+    if (piece.pieceId === 'wooden_wall' || piece.pieceId === 'wooden_door') {
+      const isHorizontal = piece.rect.width >= piece.rect.height;
+      // Horizontal wall normal = (0, 1); Vertical wall normal = (1, 0)
+      const alignment = isHorizontal ? Math.abs(wdy) : Math.abs(wdx);
+      let dirFactor = 0.68 + alignment * 0.97; // 0.68 parallel .. 1.65 broadside
+
+      // Check for upwind barrier shielding within 1.5 grid cells
+      const shieldDist = (piece.gridSize ?? 56) * 1.5;
+      const upwindX = piece.x - wdx * (shieldDist * 0.55);
+      const upwindY = piece.y - wdy * (shieldDist * 0.55);
+
+      const shielded = allPieces.some(
+        (other) =>
+          other &&
+          !other.destroyed &&
+          other !== piece &&
+          (other.pieceId === 'wooden_wall' || other.pieceId === 'wooden_door') &&
+          Math.hypot(other.x - upwindX, other.y - upwindY) <= shieldDist * 0.65
+      );
+
+      if (shielded) {
+        dirFactor *= 0.62;
+      }
+
+      return dirFactor * speedFactor;
+    }
+
+    if (piece.pieceId === 'roof_panel') {
+      // Unstable roofs catch severe uplift in high wind
+      return (piece.isUnstable ? 1.55 : 0.92) * speedFactor;
+    }
+
+    return 0.75 * speedFactor;
+  }
+
+  /**
+   * Advances storm physics: wind/rain structural stress, roof leaks, wall failure,
+   * flood accumulation, and falling environmental objects.
+   *
+   * @param {number} dt
+   * @param {object} context
+   */
+  update(dt, context = {}) {
+    const safeDt = Math.max(0, Math.min(dt, 0.25));
+    if (safeDt === 0) return { collapsed: [], leaked: 0 };
+
+    const weather = context.weather;
+    const pieces = context.placedPieces ?? [];
+    const activePieces = pieces.filter((p) => p && !p.destroyed);
+
+    const windVx = weather?.windVx ?? -120;
+    const windVy = weather?.windVy ?? 20;
+    const rainIntensity = weather?.current?.rainIntensity ?? 0;
+    const baseStormDps = weather?.current?.stormDps ?? 0;
+
+    // 1. Update flooding levels
+    const floodDelta =
+      rainIntensity >= 0.75
+        ? (rainIntensity - 0.5) * 0.045 * safeDt
+        : -0.025 * safeDt;
+    this.floodLevel = Math.max(0, Math.min(1, this.floodLevel + floodDelta));
+
+    for (const pool of this.floodPools) {
+      pool.level = this.floodLevel;
+    }
+
+    // 2. Apply directional wind pressure + rainfall load + roof leak evaluation
+    const collapsed = [];
+    this.activeLeaks = [];
+
+    for (const piece of activePieces) {
+      const windFactor = this.computeWindPressureFactor(piece, windVx, windVy, activePieces);
+      const rainLoad =
+        piece.pieceId === 'roof_panel'
+          ? 1 + rainIntensity * 0.45
+          : 1 + rainIntensity * 0.15;
+
+      // Track roof leakage on damaged or unstable roofs during rain
+      if (piece.pieceId === 'roof_panel' && rainIntensity > 0.25) {
+        if (piece.healthRatio < 0.7 || piece.isUnstable) {
+          const leakStrength = Math.min(
+            1,
+            (1 - piece.healthRatio) * 1.1 + (piece.isUnstable ? 0.35 : 0)
+          );
+          piece.isLeaking = true;
+          piece.leakIntensity = leakStrength;
+          this.activeLeaks.push({
+            x: piece.x,
+            y: piece.y,
+            intensity: leakStrength,
+            piece,
+          });
+        } else {
+          piece.isLeaking = false;
+          piece.leakIntensity = 0;
+        }
+      } else {
+        piece.isLeaking = false;
+        piece.leakIntensity = 0;
+      }
+
+      if (baseStormDps > 0) {
+        if (baseStormDps < 2 && piece.repairGlowTimer > 0) continue;
+        const instabilityMult = piece.isUnstable ? 2.2 : 1.0;
+        const dmg =
+          baseStormDps *
+          windFactor *
+          rainLoad *
+          (1 - piece.stormResistance) *
+          instabilityMult *
+          safeDt;
+
+        if (piece.takeDamage(dmg)) {
+          collapsed.push(piece);
+          this._handlePieceFailure(piece, context);
+        }
+      }
+    }
+
+    if (collapsed.length > 0) {
+      this.structural?.recalculate(pieces);
+    }
+
+    // 3. Visual leak droplets under damaged roofs
+    this._updateLeakDrops(safeDt);
+
+    // 4. Falling environmental objects during strong winds / thunderstorms
+    this._updateFallingHazards(safeDt, context);
+
+    return { collapsed, leaked: this.activeLeaks.length };
+  }
+
+  /**
+   * Spawns a falling branch or rock hazard near a target position (or player/trees).
+   * @param {number} x
+   * @param {number} y
+   * @param {'branch' | 'rock'} [kind='branch']
+   */
+  spawnFallingHazard(x, y, kind = 'branch') {
+    const hazard = {
+      x,
+      y,
+      height: 150,
+      fallSpeed: 210,
+      warnTimer: 0.75,
+      radius: kind === 'rock' ? 18 : 22,
+      kind,
+      impacted: false,
+      despawnTimer: 3.5,
+    };
+    this.fallingHazards.push(hazard);
+    this.events?.emit('storm:hazardIncoming', hazard);
+    return hazard;
+  }
+
+  /**
+   * Returns flood depth [0..1] at world position (x, y).
+   * Foundations with intact, non-leaking roofs stay dry (0)!
+   */
+  getFloodDepthAt(x, y, placedPieces = []) {
+    // Check if sheltered by an intact dry roof above a foundation
+    const dryCovered = placedPieces.some(
+      (p) =>
+        p &&
+        !p.destroyed &&
+        p.pieceId === 'roof_panel' &&
+        !p.isLeaking &&
+        x >= p.rect.x &&
+        x <= p.rect.x + p.rect.width &&
+        y >= p.rect.y &&
+        y <= p.rect.y + p.rect.height
+    );
+    if (dryCovered) return 0;
+
+    let maxDepth = 0;
+    for (const pool of this.floodPools) {
+      if (pool.level <= 0.05) continue;
+      const nx = (x - pool.x) / pool.rx;
+      const ny = (y - pool.y) / pool.ry;
+      const dSq = nx * nx + ny * ny;
+      if (dSq <= 1) {
+        const falloff = 1 - Math.sqrt(dSq);
+        maxDepth = Math.max(maxDepth, pool.level * (0.45 + falloff * 0.55));
+      }
+    }
+
+    // Leaking roofs also create localized interior puddles
+    for (const leak of this.activeLeaks) {
+      const dist = Math.hypot(x - leak.x, y - leak.y);
+      if (dist <= 30) {
+        maxDepth = Math.max(maxDepth, leak.intensity * 0.55);
+      }
+    }
+
+    return Math.min(1, maxDepth);
+  }
+
+  /**
+   * Renders flood basins, roof leak droplets, and falling environmental hazards in world space.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {import('../systems/Camera2D.js').Camera2D} [camera]
+   */
+  renderWorldEffects(ctx, camera = null) {
+    ctx.save();
+
+    // 1. Flood water overflow pools
+    if (this.floodLevel > 0.05) {
+      for (const pool of this.floodPools) {
+        if (
+          camera &&
+          !camera.isRectVisible(pool.x - pool.rx, pool.y - pool.ry, pool.rx * 2, pool.ry * 2, 48)
+        ) {
+          continue;
+        }
+        const alpha = Math.min(0.46, pool.level * 0.42);
+        ctx.fillStyle = `rgba(24, 68, 98, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.ellipse(pool.x, pool.y, pool.rx, pool.ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = `rgba(110, 198, 255, ${(alpha * 0.65).toFixed(3)})`;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+    }
+
+    // 2. Water leak puddles & drip rings
+    for (const drop of this.leakDrops) {
+      const alpha = Math.max(0, drop.life / drop.maxLife) * 0.65;
+      ctx.strokeStyle = `rgba(110, 198, 255, ${alpha.toFixed(2)})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(drop.x, drop.y, drop.radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // 3. Falling environmental hazards (telegraph shadow + falling object / landed debris)
+    for (const h of this.fallingHazards) {
+      if (!h.impacted) {
+        // Telegraph danger ring on ground
+        const warnAlpha = 0.25 + (1 - Math.min(1, h.height / 150)) * 0.45;
+        ctx.fillStyle = `rgba(229, 107, 111, ${(warnAlpha * 0.4).toFixed(2)})`;
+        ctx.strokeStyle = `rgba(229, 107, 111, ${warnAlpha.toFixed(2)})`;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, h.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Object body offset upward by h.height
+      const drawY = h.y - h.height;
+      const fade = h.impacted ? Math.min(1, h.despawnTimer) : 1;
+      ctx.globalAlpha = fade;
+      if (h.kind === 'rock') {
+        ctx.fillStyle = '#475566';
+        ctx.strokeStyle = '#73869c';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(h.x, drawY, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = '#5a3e28';
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(h.x - 14, drawY - 5);
+        ctx.lineTo(h.x + 14, drawY + 6);
+        ctx.moveTo(h.x - 2, drawY);
+        ctx.lineTo(h.x + 7, drawY - 9);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.restore();
+  }
+
+  _handlePieceFailure(piece, context) {
+    const isWall = piece.pieceId === 'wooden_wall' || piece.pieceId === 'wooden_door';
+    const isRoof = piece.pieceId === 'roof_panel';
+    const kindLabel = isWall ? 'Wall Failure' : isRoof ? 'Roof Collapse' : 'Structure Collapse';
+
+    context.gathering?.spawnBurst(piece.x, piece.y, '#c98b55', 14);
+    context.gathering?.spawnPopup(piece.x, piece.y - 24, `${kindLabel}!`, '#e56b6f');
+    context.camera?.shake(5, 0.22);
+
+    this.events?.emit('structure:collapsed', { piece, reason: kindLabel });
+  }
+
+  _updateLeakDrops(dt) {
+    this._leakFxTimer -= dt;
+    if (this._leakFxTimer <= 0 && this.activeLeaks.length > 0) {
+      this._leakFxTimer = 0.24;
+      for (const leak of this.activeLeaks) {
+        if (this.leakDrops.length >= 40) break;
+        this.leakDrops.push({
+          x: leak.x + (Math.random() - 0.5) * 32,
+          y: leak.y + (Math.random() - 0.5) * 32,
+          radius: 2,
+          life: 0.45,
+          maxLife: 0.45,
+        });
+      }
+    }
+
+    for (let i = this.leakDrops.length - 1; i >= 0; i -= 1) {
+      const d = this.leakDrops[i];
+      d.life -= dt;
+      d.radius += dt * 22;
+      if (d.life <= 0) {
+        this.leakDrops.splice(i, 1);
+      }
+    }
+  }
+
+  _updateFallingHazards(dt, context) {
+    const windSpeed = context.weather?.current?.windSpeed ?? 0;
+    const isSevere = windSpeed >= 300;
+
+    if (isSevere && context.player) {
+      this._hazardSpawnTimer -= dt * (windSpeed / 320);
+      if (this._hazardSpawnTimer <= 0) {
+        this._hazardSpawnTimer = 5.5 + Math.random() * 4.5;
+        const angle = Math.random() * Math.PI * 2;
+        const dist = 60 + Math.random() * 140;
+        const hx = context.player.x + Math.cos(angle) * dist;
+        const hy = context.player.y + Math.sin(angle) * dist;
+        const kind = Math.random() < 0.35 ? 'rock' : 'branch';
+        this.spawnFallingHazard(hx, hy, kind);
+      }
+    }
+
+    const pieces = context.placedPieces ?? [];
+    for (let i = this.fallingHazards.length - 1; i >= 0; i -= 1) {
+      const h = this.fallingHazards[i];
+      if (!h.impacted) {
+        h.height = Math.max(0, h.height - h.fallSpeed * dt);
+        if (h.height <= 0) {
+          h.impacted = true;
+          this._resolveHazardImpact(h, pieces, context);
+        }
+      } else {
+        h.despawnTimer -= dt;
+        if (h.despawnTimer <= 0) {
+          this.fallingHazards.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  _resolveHazardImpact(h, pieces, context) {
+    context.gathering?.spawnBurst(h.x, h.y, h.kind === 'rock' ? '#9fb0c2' : '#c98b55', 9);
+
+    // Damage any exposed shelter component directly beneath impact
+    let hitRoof = false;
+    for (const p of pieces) {
+      if (!p || p.destroyed) continue;
+      if (Math.hypot(p.x - h.x, p.y - h.y) <= h.radius + 26) {
+        const dmg = 26 * (1 - p.stormResistance);
+        if (p.takeDamage(dmg)) {
+          this._handlePieceFailure(p, context);
+          this.structural?.recalculate(pieces);
+        }
+        if (p.pieceId === 'roof_panel') hitRoof = true;
+      }
+    }
+
+    // Check player hit if NOT covered by an intact roof
+    const player = context.player;
+    if (player && !hitRoof && Math.hypot(player.x - h.x, player.y - h.y) <= h.radius + player.radius) {
+      player.stamina = Math.max(0, player.stamina - 18);
+      context.camera?.shake(8, 0.25);
+      context.gathering?.spawnPopup(player.x, player.y - 32, 'Struck by Debris!', '#e56b6f');
+    }
+
+    this.events?.emit('storm:hazardImpacted', h);
+  }
+}

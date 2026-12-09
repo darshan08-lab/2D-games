@@ -9,6 +9,7 @@ import { ConstructionSystem } from '../systems/ConstructionSystem.js';
 import { StructuralSystem } from '../systems/StructuralSystem.js';
 import { StormSystem } from '../systems/StormSystem.js';
 import { WeatherSystem } from '../systems/WeatherSystem.js';
+import { StormPhysicsSystem } from '../systems/StormPhysicsSystem.js';
 
 /**
  * Interactive Storm Shelter scene featuring wilderness exploration, resource gathering,
@@ -27,6 +28,7 @@ export class ShelterScene extends BaseScene {
     this.structural = null;
     this.storm = null;
     this.weather = null;
+    this.stormPhysics = null;
     this._weatherManualMode = false;
     this.colliders = [];
     this.interactables = [];
@@ -115,6 +117,9 @@ export class ShelterScene extends BaseScene {
     this.colliders = built.colliders;
     this.shelterBounds = built.shelterBounds;
 
+    this.stormPhysics = new StormPhysicsSystem(this.structural, context.events);
+    this.stormPhysics.initEnvironment(built.ponds, this.world.mudZones);
+
     this._buildInteractables(built.resourceNodes);
     this.gathering.setNodes(built.resourceNodes);
 
@@ -153,6 +158,7 @@ export class ShelterScene extends BaseScene {
     this.structural = null;
     this.storm = null;
     this.weather = null;
+    this.stormPhysics = null;
     this.inventory = null;
     this.world = null;
     this.player = null;
@@ -229,6 +235,9 @@ export class ShelterScene extends BaseScene {
       this.stormFlash = 0.35;
       this.weather?.triggerLightning(0.45);
       camera.shake(10, 0.4);
+      if (this.stormPhysics && this.player) {
+        this.stormPhysics.spawnFallingHazard(this.player.x + 76, this.player.y + 12, 'branch');
+      }
       if (this.structural && this.construction?.placedPieces.length > 0) {
         const res = this.structural.applyStormDamage(this.construction.placedPieces, 24, {
           gathering: this.gathering,
@@ -343,8 +352,11 @@ export class ShelterScene extends BaseScene {
       gathering: this.gathering,
       crafting: this.crafting,
       construction: this.construction,
+      structural: this.structural,
       storm: this.storm,
       weather: this.weather,
+      stormPhysics: this.stormPhysics,
+      placedPieces: this.construction?.placedPieces ?? [],
       showToast: (msg) => this._showToast(msg),
     };
 
@@ -367,18 +379,15 @@ export class ShelterScene extends BaseScene {
 
     if (!this.showCrafting) {
       this.entities.update(dt, simContext);
-      if (this.structural && this.construction?.placedPieces.length > 0) {
-        const dps = this.weather?.current?.stormDps ?? this.storm?.environment?.stormDps ?? 0;
-        if (dps > 0) {
-          this.structural.applyStormDamage(this.construction.placedPieces, dps * dt, simContext);
-        }
-        if (this.storm?.phase === 'active') {
+      if (this.stormPhysics) {
+        this.stormPhysics.update(dt, simContext);
+        if (this.storm?.phase === 'active' && this.construction?.placedPieces.length > 0) {
           this._stormGustTimer -= dt;
           if (this._stormGustTimer <= 0) {
             this._stormGustTimer = 14;
             this.weather?.triggerLightning(0.35);
             camera.shake(7, 0.3);
-            this.structural.applyStormDamage(this.construction.placedPieces, 18, simContext);
+            this.structural.applyStormDamage(this.construction.placedPieces, 16, simContext);
           }
         }
       }
@@ -422,6 +431,7 @@ export class ShelterScene extends BaseScene {
     }
 
     this.entities.render(ctx, { ...context, player: this.player });
+    this.stormPhysics?.renderWorldEffects(ctx, context.camera);
 
     if (this.construction?.buildMode) {
       this.construction.renderPreview(ctx, {
@@ -1670,10 +1680,13 @@ export class ShelterScene extends BaseScene {
       ctx.fillText(`STORM RES: ${summary.averageResistancePct}%`, mx + 10, syCard + 34);
 
       ctx.fillStyle = summary.unstableCount > 0 ? palette.danger : palette.success;
+      const leakTxt = this.stormPhysics?.activeLeaks.length
+        ? ` • LEAKS:${this.stormPhysics.activeLeaks.length}`
+        : '';
       ctx.fillText(
         summary.unstableCount > 0
-          ? `UNSTABLE: ${summary.unstableCount}`
-          : `STABLE (${summary.totalPieces})`,
+          ? `UNSTABLE: ${summary.unstableCount}${leakTxt}`
+          : `STABLE (${summary.totalPieces})${leakTxt}`,
         mx + 10,
         syCard + 49
       );
@@ -1719,7 +1732,7 @@ export class ShelterScene extends BaseScene {
       `Player: (${Math.round(this.player.x)}, ${Math.round(this.player.y)}) | Tool: ${tool?.name ?? '--'} (${durText}) | Stamina: ${this.player.stamina.toFixed(1)}`,
       `Rendered/Total Entities: ${this.entities.lastRenderedCount}/${this.entities.count} | Colliders: ${this.colliders.length} | Built: ${this.construction?.placedPieces.length ?? 0}`,
       `Weather: ${ws ? `${ws.conditionLabel} | Rain:${ws.activeRain} Leaves:${ws.activeLeaves} Batches:${ws.drawBatches} MobileOpt:${ws.mobileMode ? 'ON' : 'OFF'}` : '--'}`,
-      `Build: ${this.construction?.buildMode ? `ON (${this.construction.selectedPiece.name} @ ${this.construction.rotationDeg}°)` : 'OFF'} | Crafting: ${this.showCrafting ? 'OPEN' : 'CLOSED'}`,
+      `Flood: ${Math.round((this.stormPhysics?.floodLevel ?? 0) * 100)}% | Leaks: ${this.stormPhysics?.activeLeaks.length ?? 0} | Hazards: ${this.stormPhysics?.fallingHazards.length ?? 0}`,
     ];
 
     ctx.save();
