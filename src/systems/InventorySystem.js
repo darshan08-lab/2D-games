@@ -1,16 +1,23 @@
 import { GAME_CONFIG } from '../config/gameConfig.js';
 
 /**
- * Manages collected resources, equipped gathering tool, and slot switching.
+ * Manages collected resources, crafted materials, tool slots, upgrades, and durability.
  */
 export class InventorySystem {
   /**
    * @param {import('./EventBus.js').EventBus | null} [events=null]
-   * @param {Array<{ id: string, name: string, key: string, keyCode: string }>} [tools]
+   * @param {Array<object>} [tools]
    */
   constructor(events = null, tools = GAME_CONFIG.tools) {
     this.events = events;
-    this.tools = tools;
+    this.tools = tools.map((t) => ({
+      ...t,
+      capabilities: [...(t.capabilities ?? [t.id])],
+      unlocked: t.unlocked ?? true,
+      tier: t.tier ?? 1,
+      maxDurability: t.maxDurability ?? Infinity,
+      durability: t.durability ?? (t.maxDurability ?? Infinity),
+    }));
     this.equippedIndex = 0;
 
     this.resources = {
@@ -20,6 +27,8 @@ export class InventorySystem {
       berries: 0,
       fiber: 0,
       water: 0,
+      wooden_planks: 0,
+      rope: 0,
     };
   }
 
@@ -31,7 +40,15 @@ export class InventorySystem {
   }
 
   /**
-   * Equips a tool by slot index or tool id.
+   * Finds a tool object by id.
+   * @param {string} id
+   */
+  getTool(id) {
+    return this.tools.find((t) => t.id === id) ?? null;
+  }
+
+  /**
+   * Equips an unlocked tool by slot index or tool id.
    * @param {number | string} indexOrId
    */
   equipTool(indexOrId) {
@@ -44,9 +61,9 @@ export class InventorySystem {
       nextIndex = this.tools.findIndex((t) => t.id === indexOrId);
     }
 
-    if (nextIndex === -1 || nextIndex === this.equippedIndex) {
-      return this.equippedTool;
-    }
+    if (nextIndex === -1) return this.equippedTool;
+    if (!this.tools[nextIndex].unlocked) return this.equippedTool;
+    if (nextIndex === this.equippedIndex) return this.equippedTool;
 
     this.equippedIndex = nextIndex;
     this.events?.emit('inventory:toolChanged', { tool: this.equippedTool });
@@ -54,12 +71,108 @@ export class InventorySystem {
   }
 
   /**
-   * Checks whether the currently equipped tool satisfies a requiredTool id.
-   * @param {string | null | undefined} requiredTool
+   * Unlocks or upgrades a tool slot and restores its durability.
+   * @param {string} id
+   * @param {object} [updates]
    */
-  hasRequiredTool(requiredTool) {
-    if (!requiredTool) return true;
-    return this.equippedTool?.id === requiredTool;
+  unlockOrUpgradeTool(id, updates = {}) {
+    const idx = this.tools.findIndex((t) => t.id === id);
+    if (idx === -1) return null;
+
+    const tool = this.tools[idx];
+    Object.assign(tool, updates, { unlocked: true });
+    tool.durability = tool.maxDurability;
+    this.equippedIndex = idx;
+    this.events?.emit('inventory:toolChanged', { tool });
+    return tool;
+  }
+
+  /**
+   * Restores durability on all unlocked finite-durability tools.
+   * @returns {number} Count of tools serviced.
+   */
+  repairAllTools() {
+    let repaired = 0;
+    for (const tool of this.tools) {
+      if (tool.unlocked && Number.isFinite(tool.maxDurability)) {
+        tool.durability = tool.maxDurability;
+        repaired += 1;
+      }
+    }
+    this.events?.emit('inventory:toolsRepaired', { repaired });
+    return repaired;
+  }
+
+  /**
+   * Reduces durability of the currently equipped tool when used.
+   * @param {number} [amount=10]
+   */
+  damageEquippedTool(amount = 10) {
+    const tool = this.equippedTool;
+    if (!tool || !Number.isFinite(tool.maxDurability)) return Infinity;
+    tool.durability = Math.max(0, tool.durability - amount);
+    this.events?.emit('inventory:toolDamaged', { tool });
+    return tool.durability;
+  }
+
+  /**
+   * Checks whether the currently equipped tool satisfies a required capability and is unbroken.
+   * @param {string | null | undefined} requiredCapability
+   */
+  hasRequiredTool(requiredCapability) {
+    if (!requiredCapability) return true;
+    const tool = this.equippedTool;
+    if (!tool || !tool.unlocked) return false;
+    const supports =
+      tool.id === requiredCapability ||
+      (Array.isArray(tool.capabilities) && tool.capabilities.includes(requiredCapability));
+    return supports && tool.durability > 0;
+  }
+
+  /**
+   * Returns true if the equipped tool supports the capability but is broken (0 durability).
+   * @param {string | null | undefined} requiredCapability
+   */
+  isMatchingToolBroken(requiredCapability) {
+    if (!requiredCapability) return false;
+    const tool = this.equippedTool;
+    if (!tool || !tool.unlocked) return false;
+    const supports =
+      tool.id === requiredCapability ||
+      (Array.isArray(tool.capabilities) && tool.capabilities.includes(requiredCapability));
+    return supports && tool.durability <= 0;
+  }
+
+  /**
+   * Checks whether the inventory contains at least all quantities in requirementMap.
+   * @param {Record<string, number>} requirementMap
+   */
+  hasResources(requirementMap = {}) {
+    for (const [type, needed] of Object.entries(requirementMap)) {
+      if (this.getCount(type) < needed) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Atomically deducts all resources in costMap after verifying availability.
+   * Returns true if deducted, false if insufficient (leaving inventory unchanged).
+   * @param {Record<string, number>} costMap
+   */
+  consumeBundle(costMap = {}) {
+    if (!this.hasResources(costMap)) {
+      return false;
+    }
+    for (const [type, cost] of Object.entries(costMap)) {
+      const qty = Math.max(0, Math.floor(cost));
+      if (qty > 0) {
+        this.resources[type] -= qty;
+      }
+    }
+    this.events?.emit('inventory:resourcesConsumed', { cost: { ...costMap } });
+    return true;
   }
 
   /**

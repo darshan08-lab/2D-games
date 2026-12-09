@@ -39,8 +39,22 @@ export class GatheringSystem {
     if (node.depleted) {
       return { ok: false, reason: 'depleted' };
     }
+    if (
+      typeof this.inventory.isMatchingToolBroken === 'function' &&
+      this.inventory.isMatchingToolBroken(node.requiredTool)
+    ) {
+      return {
+        ok: false,
+        reason: 'tool-broken',
+        requiredToolName: 'Repair Tools [C]',
+      };
+    }
     if (!this.inventory.hasRequiredTool(node.requiredTool)) {
-      const toolMeta = this.inventory.tools.find((t) => t.id === node.requiredTool);
+      const toolMeta = this.inventory.tools.find(
+        (t) =>
+          t.unlocked &&
+          (t.id === node.requiredTool || t.capabilities?.includes(node.requiredTool))
+      );
       return {
         ok: false,
         reason: 'missing-tool',
@@ -61,7 +75,9 @@ export class GatheringSystem {
 
     const check = this.canGather(node);
     if (!check.ok) {
-      if (check.reason === 'missing-tool') {
+      if (check.reason === 'tool-broken') {
+        this.spawnPopup(node.x, node.y - 36, 'Tool Broken! Repair [C]', '#e56b6f');
+      } else if (check.reason === 'missing-tool') {
         this.spawnPopup(node.x, node.y - 36, `Need ${check.requiredToolName}`, '#e56b6f');
       } else if (check.reason === 'depleted') {
         const secs = Math.ceil(node.respawnTimer ?? 0);
@@ -70,7 +86,14 @@ export class GatheringSystem {
       return false;
     }
 
-    const duration = node.gatherDuration ?? 0.65;
+    const tool = this.inventory.equippedTool;
+    let duration = node.gatherDuration ?? 0.65;
+    if (node.gatherAction === 'chop' && tool?.chopSpeedMultiplier) {
+      duration /= tool.chopSpeedMultiplier;
+    } else if (node.gatherAction === 'mine' && tool?.mineSpeedMultiplier) {
+      duration /= tool.mineSpeedMultiplier;
+    }
+
     this.activeTask = {
       player,
       node,
@@ -237,8 +260,22 @@ export class GatheringSystem {
     const { player, node } = task;
     player.stopGatherAnimation();
 
+    const tool = this.inventory.equippedTool;
     const yielded = typeof node.harvest === 'function' ? node.harvest() : {};
+
+    // Apply crafted tool bonus yield (e.g. Wooden Axe +1 Wood, Stone Hammer +1 Stone)
+    if (node.requiredTool && tool?.bonusYield) {
+      const primaryKey = Object.keys(yielded)[0];
+      if (primaryKey) {
+        yielded[primaryKey] = (yielded[primaryKey] ?? 0) + tool.bonusYield;
+      }
+    }
+
     const added = this.inventory.addBundle(yielded);
+
+    if (node.requiredTool && typeof this.inventory.damageEquippedTool === 'function') {
+      this.inventory.damageEquippedTool(10);
+    }
 
     this.spawnBurst(node.x, node.y, node.burstColor ?? '#eaf2fb', 10);
 

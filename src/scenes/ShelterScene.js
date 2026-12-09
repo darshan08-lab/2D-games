@@ -5,11 +5,11 @@ import { Survivor } from '../entities/Survivor.js';
 import { WildernessWorld } from '../world/WildernessWorld.js';
 import { InventorySystem } from '../systems/InventorySystem.js';
 import { GatheringSystem } from '../systems/GatheringSystem.js';
+import { CraftingSystem } from '../systems/CraftingSystem.js';
 
 /**
- * Interactive Storm Shelter scene featuring a 3200x2200 wilderness world,
- * resource gathering (wood, stone, leaves, berries, fibers, water), tool switching,
- * respawning nodes, mobile + desktop interaction, and live minimap.
+ * Interactive Storm Shelter scene featuring wilderness exploration, resource gathering,
+ * crafting & tool progression, constructed structures, and desktop + mobile UI.
  */
 export class ShelterScene extends BaseScene {
   constructor() {
@@ -19,10 +19,12 @@ export class ShelterScene extends BaseScene {
     this.player = null;
     this.inventory = null;
     this.gathering = null;
+    this.crafting = null;
     this.colliders = [];
     this.interactables = [];
 
     this.showDebug = false;
+    this.showCrafting = false;
     this.stormFlash = 0;
     this.generatorPhase = 0;
     this.generatorOverdrive = false;
@@ -39,6 +41,12 @@ export class ShelterScene extends BaseScene {
     };
 
     this._hotbarSlotRects = [];
+    this._craftToggleRect = null;
+    this._craftingHitboxes = {
+      closeRect: null,
+      craftButtonRect: null,
+      rowRects: [],
+    };
   }
 
   onEnter(_params, context) {
@@ -46,6 +54,7 @@ export class ShelterScene extends BaseScene {
     this.colliders = [];
     this.interactables = [];
     this.showDebug = false;
+    this.showCrafting = false;
     this.stormFlash = 0;
     this.toastText = '';
     this.toastTimer = 0;
@@ -55,6 +64,7 @@ export class ShelterScene extends BaseScene {
 
     this.inventory = new InventorySystem(context.events, context.config.tools);
     this.gathering = new GatheringSystem(this.inventory, context.events);
+    this.crafting = new CraftingSystem(this.inventory, context.events, context.config.recipes);
 
     this.world = new WildernessWorld(worldBounds);
     const built = this.world.populate(this.entities);
@@ -103,6 +113,7 @@ export class ShelterScene extends BaseScene {
     this.interactables = [];
     this.gathering?.cancelActiveTask();
     this.gathering = null;
+    this.crafting = null;
     this.inventory = null;
     this.world = null;
     this.player = null;
@@ -118,13 +129,21 @@ export class ShelterScene extends BaseScene {
       this.showDebug = !this.showDebug;
     }
 
+    if (input.wasKeyPressed('KeyC')) {
+      this.showCrafting = !this.showCrafting;
+    }
+
     if (input.wasKeyPressed('KeyV')) {
       const visible = input.joystick.toggle();
       this._showToast(visible ? 'Virtual Joystick: ON' : 'Virtual Joystick: OFF');
     }
 
     if (input.wasKeyPressed('KeyP') || input.wasKeyPressed('Escape')) {
-      loop.togglePause();
+      if (this.showCrafting && input.wasKeyPressed('Escape')) {
+        this.showCrafting = false;
+      } else {
+        loop.togglePause();
+      }
     }
 
     if (input.wasKeyPressed('KeyM')) {
@@ -137,17 +156,37 @@ export class ShelterScene extends BaseScene {
       camera.shake(10, 0.4);
     }
 
-    // Tool switching via number keys 1 / 2 / 3
+    // Tool switching via number keys 1..4
     if (this.inventory) {
       for (let i = 0; i < this.inventory.tools.length; i += 1) {
         if (input.wasKeyPressed(this.inventory.tools[i].keyCode)) {
-          const tool = this.inventory.equipTool(i);
-          this._showToast(`Equipped: ${tool.name}`);
+          const tool = this.inventory.tools[i];
+          if (tool.unlocked) {
+            this.inventory.equipTool(i);
+            this._showToast(`Equipped: ${tool.name}`);
+          } else {
+            this._showToast(`Craft ${tool.name} in Crafting [C] first`);
+          }
         }
       }
     }
 
-    // Pointer click/tap on Tool Hotbar or nearest in-range node/station
+    // Keyboard crafting navigation when Crafting panel is open
+    if (this.showCrafting && this.crafting) {
+      if (input.wasKeyPressed('ArrowUp')) {
+        const next =
+          (this.crafting.selectedIndex - 1 + this.crafting.recipes.length) %
+          this.crafting.recipes.length;
+        this.crafting.selectRecipe(next);
+      } else if (input.wasKeyPressed('ArrowDown')) {
+        const next = (this.crafting.selectedIndex + 1) % this.crafting.recipes.length;
+        this.crafting.selectRecipe(next);
+      } else if (input.wasKeyPressed('Enter') || input.wasKeyPressed('Space')) {
+        this._attemptCraft(this.crafting.selectedRecipe.id, context);
+      }
+    }
+
+    // Pointer click/tap on Crafting UI, Tool Hotbar, Craft Toggle, or in-range interactable
     if (input.pointer.wasPressed) {
       this._handlePointerClick(input.pointer.x, input.pointer.y, context);
     }
@@ -161,14 +200,25 @@ export class ShelterScene extends BaseScene {
       this.stormFlash = Math.max(0, this.stormFlash - dt * 1.2);
     }
 
-    this.entities.update(dt, {
+    const simContext = {
       ...context,
       interactables: this.interactables,
       inventory: this.inventory,
       gathering: this.gathering,
-    });
+      crafting: this.crafting,
+      showToast: (msg) => this._showToast(msg),
+    };
 
-    this.gathering?.update(dt, context);
+    if (!this.showCrafting) {
+      this.entities.update(dt, simContext);
+    } else {
+      // Keep weather, campfires, collectors, and popups alive while crafting panel is open
+      this.gathering?.update(dt, simContext);
+    }
+
+    if (!this.showCrafting) {
+      this.gathering?.update(dt, simContext);
+    }
 
     const lookTarget = {
       x: this.player.x + this.player.vx * 0.16,
@@ -179,7 +229,9 @@ export class ShelterScene extends BaseScene {
   }
 
   fixedUpdate(fixedDt, context) {
-    this.entities.fixedUpdate(fixedDt, context);
+    if (!this.showCrafting) {
+      this.entities.fixedUpdate(fixedDt, context);
+    }
   }
 
   render(ctx, _alpha, context) {
@@ -215,10 +267,14 @@ export class ShelterScene extends BaseScene {
       ctx.fillRect(0, 0, w, h);
     }
 
-    // Screen-space HUD, hotbar, minimap & virtual touch controls
+    // Screen-space HUD, hotbar, minimap & crafting panel
     this._renderHud(ctx, w, h, palette, context);
     this._renderToolHotbar(ctx, w, h, palette);
     this._renderMinimap(ctx, w, palette, context);
+
+    if (this.showCrafting) {
+      this._renderCraftingPanel(ctx, w, h, palette, context);
+    }
 
     context.input.joystick.render(ctx, {
       canInteract: Boolean(this.player?.nearestInteractable),
@@ -234,18 +290,75 @@ export class ShelterScene extends BaseScene {
     }
   }
 
+  _attemptCraft(recipeId, context) {
+    if (!this.crafting) return null;
+    const res = this.crafting.craft(recipeId, {
+      ...context,
+      player: this.player,
+      entities: this.entities,
+      colliders: this.colliders,
+      interactables: this.interactables,
+    });
+    this._showToast(res.message);
+    if (res.ok && this.player) {
+      this.gathering?.spawnBurst(this.player.x, this.player.y, '#5cd69c', 8);
+    }
+    return res;
+  }
+
+  _hitRect(lx, ly, rect) {
+    return (
+      rect &&
+      lx >= rect.x &&
+      lx <= rect.x + rect.w &&
+      ly >= rect.y &&
+      ly <= rect.y + rect.h
+    );
+  }
+
   _handlePointerClick(lx, ly, context) {
-    // 1. Check tool hotbar click/tap
+    // 1. Check Craft toggle button
+    if (this._hitRect(lx, ly, this._craftToggleRect)) {
+      this.showCrafting = !this.showCrafting;
+      return;
+    }
+
+    // 2. If Crafting panel is open, handle clicks inside it
+    if (this.showCrafting && this.crafting) {
+      if (this._hitRect(lx, ly, this._craftingHitboxes.closeRect)) {
+        this.showCrafting = false;
+        return;
+      }
+
+      for (let i = 0; i < this._craftingHitboxes.rowRects.length; i += 1) {
+        if (this._hitRect(lx, ly, this._craftingHitboxes.rowRects[i])) {
+          this.crafting.selectRecipe(i);
+          return;
+        }
+      }
+
+      if (this._hitRect(lx, ly, this._craftingHitboxes.craftButtonRect)) {
+        this._attemptCraft(this.crafting.selectedRecipe.id, context);
+        return;
+      }
+      return;
+    }
+
+    // 3. Check tool hotbar click/tap
     for (let i = 0; i < this._hotbarSlotRects.length; i += 1) {
-      const slot = this._hotbarSlotRects[i];
-      if (lx >= slot.x && lx <= slot.x + slot.w && ly >= slot.y && ly <= slot.y + slot.h) {
-        const tool = this.inventory?.equipTool(i);
-        if (tool) this._showToast(`Equipped: ${tool.name}`);
+      if (this._hitRect(lx, ly, this._hotbarSlotRects[i])) {
+        const tool = this.inventory?.tools[i];
+        if (tool?.unlocked) {
+          this.inventory.equipTool(i);
+          this._showToast(`Equipped: ${tool.name}`);
+        } else if (tool) {
+          this._showToast(`Craft ${tool.name} in Crafting [C] first`);
+        }
         return;
       }
     }
 
-    // 2. Check click/tap on highlighted in-range interactable or resource node
+    // 4. Check click/tap on highlighted in-range interactable or resource node
     const target = this.player?.nearestInteractable;
     if (!target) return;
 
@@ -255,7 +368,12 @@ export class ShelterScene extends BaseScene {
       if (target.isResourceNode && this.gathering) {
         this.gathering.tryStartGather(this.player, target);
       } else {
-        target.onInteract?.(this.player, context);
+        target.onInteract?.(this.player, {
+          ...context,
+          inventory: this.inventory,
+          gathering: this.gathering,
+          showToast: (msg) => this._showToast(msg),
+        });
         context.events?.emit('player:interact', {
           player: this.player,
           target,
@@ -449,8 +567,11 @@ export class ShelterScene extends BaseScene {
     let ringColor = palette.success;
     if (active.isResourceNode && this.gathering) {
       const status = this.gathering.canGather(active);
-      if (status.reason === 'missing-tool') ringColor = palette.danger;
-      else if (status.reason === 'depleted') ringColor = palette.textMuted;
+      if (status.reason === 'missing-tool' || status.reason === 'tool-broken') {
+        ringColor = palette.danger;
+      } else if (status.reason === 'depleted') {
+        ringColor = palette.textMuted;
+      }
     }
 
     ctx.save();
@@ -483,6 +604,9 @@ export class ShelterScene extends BaseScene {
                 ? 'Collect'
                 : 'Gather';
         prompt = `[E] ${verb} ${target.resourceLabel}`;
+      } else if (check.reason === 'tool-broken') {
+        prompt = `${target.resourceLabel} (Tool Broken — Repair [C])`;
+        borderColor = palette.danger;
       } else if (check.reason === 'missing-tool') {
         prompt = `${target.resourceLabel} (Need ${check.requiredToolName})`;
         borderColor = palette.danger;
@@ -550,12 +674,12 @@ export class ShelterScene extends BaseScene {
 
     ctx.save();
 
-    // Top-left status, stamina & resource bag panel
+    // Top-left status, stamina & 8-resource bag panel
     ctx.fillStyle = 'rgba(10, 16, 26, 0.84)';
     ctx.strokeStyle = 'rgba(110, 198, 255, 0.28)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(18, 18, 356, 164, 8);
+    ctx.roundRect(18, 18, 366, 186, 8);
     ctx.fill();
     ctx.stroke();
 
@@ -580,7 +704,7 @@ export class ShelterScene extends BaseScene {
 
     ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
     ctx.beginPath();
-    ctx.roundRect(34, 92, 324, 11, 4);
+    ctx.roundRect(34, 92, 334, 11, 4);
     ctx.fill();
 
     ctx.fillStyle = player?.isExhausted
@@ -589,19 +713,19 @@ export class ShelterScene extends BaseScene {
         ? palette.warmLantern
         : palette.success;
     ctx.beginPath();
-    ctx.roundRect(34, 92, Math.max(0, 324 * staminaPct), 11, 4);
+    ctx.roundRect(34, 92, Math.max(0, 334 * staminaPct), 11, 4);
     ctx.fill();
 
-    // Resource inventory grid (2 rows x 3 cols)
+    // Resource inventory grid (3 cols x 3 rows)
     if (this.inventory) {
       const keys = Object.keys(context.config.resourceMeta);
-      ctx.font = '600 12px Consolas, monospace';
+      ctx.font = '600 11.5px Consolas, monospace';
       keys.forEach((key, idx) => {
         const meta = context.config.resourceMeta[key];
         const col = idx % 3;
         const row = Math.floor(idx / 3);
-        const rx = 34 + col * 110;
-        const ry = 126 + row * 24;
+        const rx = 34 + col * 112;
+        const ry = 124 + row * 22;
 
         ctx.fillStyle = meta.color;
         ctx.beginPath();
@@ -609,7 +733,7 @@ export class ShelterScene extends BaseScene {
         ctx.fill();
 
         ctx.fillStyle = palette.textPrimary;
-        ctx.fillText(`${meta.label}: ${this.inventory.getCount(key)}`, rx + 14, ry);
+        ctx.fillText(`${meta.label}: ${this.inventory.getCount(key)}`, rx + 13, ry);
       });
     }
 
@@ -643,7 +767,7 @@ export class ShelterScene extends BaseScene {
     ctx.fillStyle = palette.textMuted;
     ctx.font = '400 12.5px "Segoe UI", system-ui, sans-serif';
     ctx.fillText(
-      'Move: WASD / Arrows   |   Run: Shift   |   Gather/Interact: E or Click   |   Tools: 1-3   |   Touch UI: V   |   Debug: F3   |   Pause: P',
+      'Move: WASD / Arrows   |   Gather: E / Click   |   Tools: 1-4   |   Craft: C   |   Touch UI: V   |   Debug: F3   |   Pause: P',
       32,
       h - 26
     );
@@ -654,22 +778,32 @@ export class ShelterScene extends BaseScene {
   _renderToolHotbar(ctx, w, h, palette) {
     if (!this.inventory) return;
     const tools = this.inventory.tools;
-    const slotW = 104;
-    const slotH = 44;
+    const slotW = 114;
+    const slotH = 50;
+    const craftBtnW = 104;
     const gap = 10;
-    const totalW = tools.length * slotW + (tools.length - 1) * gap;
+    const totalW = tools.length * slotW + craftBtnW + tools.length * gap;
     const startX = (w - totalW) / 2;
-    const y = h - 102;
+    const y = h - 106;
 
     this._hotbarSlotRects = [];
     ctx.save();
     tools.forEach((tool, idx) => {
       const x = startX + idx * (slotW + gap);
       const active = idx === this.inventory.equippedIndex;
+      const locked = !tool.unlocked;
       this._hotbarSlotRects.push({ x, y, w: slotW, h: slotH });
 
-      ctx.fillStyle = active ? 'rgba(34, 62, 92, 0.92)' : 'rgba(10, 16, 26, 0.84)';
-      ctx.strokeStyle = active ? palette.accentCyan : 'rgba(142, 165, 192, 0.35)';
+      ctx.fillStyle = locked
+        ? 'rgba(10, 16, 26, 0.48)'
+        : active
+          ? 'rgba(34, 62, 92, 0.92)'
+          : 'rgba(10, 16, 26, 0.84)';
+      ctx.strokeStyle = active
+        ? palette.accentCyan
+        : locked
+          ? 'rgba(142, 165, 192, 0.18)'
+          : 'rgba(142, 165, 192, 0.35)';
       ctx.lineWidth = active ? 2 : 1;
       ctx.beginPath();
       ctx.roundRect(x, y, slotW, slotH, 7);
@@ -678,13 +812,239 @@ export class ShelterScene extends BaseScene {
 
       ctx.fillStyle = active ? palette.accentCyan : palette.textMuted;
       ctx.font = '700 11px Consolas, monospace';
-      ctx.fillText(`[${tool.key}]`, x + 10, y + 17);
+      ctx.fillText(`[${tool.key}]`, x + 9, y + 16);
+
+      ctx.fillStyle = locked ? 'rgba(142, 165, 192, 0.5)' : palette.textPrimary;
+      ctx.font = '600 12.5px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(locked ? `${tool.name} *` : tool.name, x + 9, y + 33);
+
+      // Durability bar for finite-durability unlocked tools
+      if (!locked && Number.isFinite(tool.maxDurability)) {
+        const pct = Math.max(0, Math.min(1, tool.durability / tool.maxDurability));
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+        ctx.fillRect(x + 9, y + 40, slotW - 18, 4);
+        ctx.fillStyle =
+          pct <= 0.2 ? palette.danger : pct <= 0.5 ? palette.warmLantern : palette.success;
+        ctx.fillRect(x + 9, y + 40, (slotW - 18) * pct, 4);
+      }
+    });
+
+    // Clickable CRAFT [C] button next to tool slots
+    const cx = startX + tools.length * (slotW + gap);
+    this._craftToggleRect = { x: cx, y, w: craftBtnW, h: slotH };
+    ctx.fillStyle = this.showCrafting ? 'rgba(42, 86, 70, 0.92)' : 'rgba(20, 34, 52, 0.9)';
+    ctx.strokeStyle = this.showCrafting ? palette.success : palette.warmLantern;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(cx, y, craftBtnW, slotH, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = palette.warmLantern;
+    ctx.font = '700 11px Consolas, monospace';
+    ctx.fillText('[C]', cx + craftBtnW / 2, y + 17);
+    ctx.fillStyle = palette.textPrimary;
+    ctx.font = '700 13px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText('CRAFT', cx + craftBtnW / 2, y + 36);
+
+    ctx.restore();
+  }
+
+  _renderCraftingPanel(ctx, w, h, palette, context) {
+    if (!this.crafting) return;
+    const panelW = 760;
+    const panelH = 440;
+    const px = (w - panelW) / 2;
+    const py = (h - panelH) / 2 - 18;
+
+    this._craftingHitboxes.rowRects = [];
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(4, 8, 14, 0.62)';
+    ctx.fillRect(0, 0, w, h);
+
+    // Main panel frame
+    ctx.fillStyle = 'rgba(11, 18, 30, 0.96)';
+    ctx.strokeStyle = palette.accentCyan;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(px, py, panelW, panelH, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    // Header
+    ctx.fillStyle = palette.accentCyan;
+    ctx.font = '700 15px Consolas, monospace';
+    ctx.fillText('WORKBENCH // CRAFTING & TOOLS', px + 24, py + 32);
+
+    const closeRect = { x: px + panelW - 44, y: py + 14, w: 28, h: 26 };
+    this._craftingHitboxes.closeRect = closeRect;
+    ctx.fillStyle = 'rgba(229, 107, 111, 0.16)';
+    ctx.strokeStyle = palette.danger;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(closeRect.x, closeRect.y, closeRect.w, closeRect.h, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = palette.textPrimary;
+    ctx.font = '700 13px Consolas, monospace';
+    ctx.fillText('X', closeRect.x + closeRect.w / 2, closeRect.y + 18);
+    ctx.textAlign = 'left';
+
+    // Left recipe list
+    const listX = px + 20;
+    const listY = py + 54;
+    const rowW = 290;
+    const rowH = 46;
+
+    this.crafting.recipes.forEach((recipe, idx) => {
+      const ry = listY + idx * (rowH + 6);
+      const selected = idx === this.crafting.selectedIndex;
+      const craftable = this.crafting.canCraft(recipe.id);
+      this._craftingHitboxes.rowRects.push({ x: listX, y: ry, w: rowW, h: rowH });
+
+      ctx.fillStyle = selected
+        ? 'rgba(34, 62, 92, 0.95)'
+        : 'rgba(16, 26, 40, 0.85)';
+      ctx.strokeStyle = selected
+        ? palette.accentCyan
+        : craftable
+          ? 'rgba(92, 214, 156, 0.35)'
+          : 'rgba(142, 165, 192, 0.2)';
+      ctx.lineWidth = selected ? 1.8 : 1;
+      ctx.beginPath();
+      ctx.roundRect(listX, ry, rowW, rowH, 6);
+      ctx.fill();
+      ctx.stroke();
 
       ctx.fillStyle = palette.textPrimary;
-      ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
-      ctx.fillText(tool.name, x + 10, y + 34);
+      ctx.font = '600 13.5px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(recipe.name, listX + 12, ry + 20);
+
+      ctx.fillStyle = craftable ? palette.success : palette.danger;
+      ctx.font = '600 10.5px Consolas, monospace';
+      ctx.fillText(
+        `${recipe.category} • ${craftable ? 'READY' : 'NEED MATS'}`,
+        listX + 12,
+        ry + 36
+      );
     });
+
+    // Right recipe details pane
+    const detX = px + 330;
+    const detY = py + 54;
+    const detW = panelW - 350;
+    const detH = panelH - 76;
+
+    ctx.fillStyle = 'rgba(14, 22, 34, 0.9)';
+    ctx.strokeStyle = 'rgba(110, 198, 255, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(detX, detY, detW, detH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    const sel = this.crafting.selectedRecipe;
+    const canCraftSel = this.crafting.canCraft(sel.id);
+
+    ctx.fillStyle = palette.textPrimary;
+    ctx.font = '700 20px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(sel.name, detX + 20, detY + 34);
+
+    ctx.fillStyle = palette.accentCyan;
+    ctx.font = '600 12px Consolas, monospace';
+    ctx.fillText(`${sel.category}  |  ${sel.outputLabel}`, detX + 20, detY + 56);
+
+    // Description (wrapped)
+    ctx.fillStyle = palette.textMuted;
+    ctx.font = '400 13.5px "Segoe UI", system-ui, sans-serif';
+    this._drawWrappedText(ctx, sel.description, detX + 20, detY + 84, detW - 40, 19);
+
+    // Required materials list
+    ctx.fillStyle = palette.textPrimary;
+    ctx.font = '700 12px Consolas, monospace';
+    ctx.fillText('REQUIRED MATERIALS', detX + 20, detY + 148);
+
+    const ingEntries = Object.entries(sel.ingredients);
+    ingEntries.forEach(([matKey, needed], i) => {
+      const meta = context.config.resourceMeta[matKey] ?? { label: matKey, color: '#eaf2fb' };
+      const have = this.inventory.getCount(matKey);
+      const ok = have >= needed;
+      const iy = detY + 174 + i * 26;
+
+      ctx.fillStyle = meta.color;
+      ctx.beginPath();
+      ctx.arc(detX + 26, iy - 4, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = palette.textPrimary;
+      ctx.font = '500 13.5px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(meta.label, detX + 40, iy);
+
+      ctx.fillStyle = ok ? palette.success : palette.danger;
+      ctx.font = '700 13px Consolas, monospace';
+      ctx.fillText(`${have} / ${needed}`, detX + detW - 95, iy);
+    });
+
+    // Crafting status line
+    const statusY = detY + 278;
+    ctx.fillStyle = canCraftSel ? palette.success : palette.danger;
+    ctx.font = '600 12.5px Consolas, monospace';
+    ctx.fillText(
+      canCraftSel ? 'STATUS: READY TO CRAFT' : 'STATUS: INSUFFICIENT MATERIALS',
+      detX + 20,
+      statusY
+    );
+
+    if (this.crafting.lastFeedback) {
+      ctx.fillStyle = this.crafting.lastFeedbackOk ? palette.success : palette.danger;
+      ctx.font = '500 12px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(this.crafting.lastFeedback, detX + 20, statusY + 22);
+    }
+
+    // Craft action button
+    const craftBtn = { x: detX + 20, y: detY + detH - 56, w: detW - 40, h: 40 };
+    this._craftingHitboxes.craftButtonRect = craftBtn;
+
+    ctx.fillStyle = canCraftSel ? '#235943' : 'rgba(52, 62, 76, 0.55)';
+    ctx.strokeStyle = canCraftSel ? palette.success : 'rgba(142, 165, 192, 0.3)';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(craftBtn.x, craftBtn.y, craftBtn.w, craftBtn.h, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = canCraftSel ? '#ffffff' : palette.textMuted;
+    ctx.font = '700 14px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(
+      canCraftSel ? `CRAFT ${sel.name.toUpperCase()} [ENTER]` : 'INSUFFICIENT MATERIALS',
+      craftBtn.x + craftBtn.w / 2,
+      craftBtn.y + 25
+    );
+
     ctx.restore();
+  }
+
+  _drawWrappedText(ctx, text, x, y, maxWidth, lineHeight) {
+    const words = String(text).split(' ');
+    let line = '';
+    let cy = y;
+    for (const word of words) {
+      const test = line ? `${line} ${word}` : word;
+      if (ctx.measureText(test).width > maxWidth && line) {
+        ctx.fillText(line, x, cy);
+        line = word;
+        cy += lineHeight;
+      } else {
+        line = test;
+      }
+    }
+    if (line) {
+      ctx.fillText(line, x, cy);
+    }
   }
 
   _renderMinimap(ctx, w, palette, context) {
@@ -752,14 +1112,16 @@ export class ShelterScene extends BaseScene {
     const { loop, camera, input } = context;
     const worldPointer = camera.screenToWorld(input.pointer.x, input.pointer.y);
     const zoneName = this.world ? this.world.getZoneAt(this.player.x, this.player.y) : '--';
+    const tool = this.inventory?.equippedTool;
+    const durText = tool && Number.isFinite(tool.maxDurability) ? `${tool.durability}/${tool.maxDurability}` : 'INF';
 
     const lines = [
       `FPS: ${loop.fps} (${loop.frameTimeMs.toFixed(1)} ms) | Ticks: ${loop.tickCount} | Zone: ${zoneName}`,
       `Logical: ${context.config.logicalWidth}x${context.config.logicalHeight} | Backing: ${layout.backingWidth}x${layout.backingHeight} | DPR: ${layout.effectiveDpr}`,
-      `Player: (${Math.round(this.player.x)}, ${Math.round(this.player.y)}) | Tool: ${this.inventory?.equippedTool?.name ?? '--'} | Stamina: ${this.player.stamina.toFixed(1)}`,
+      `Player: (${Math.round(this.player.x)}, ${Math.round(this.player.y)}) | Tool: ${tool?.name ?? '--'} (${durText}) | Stamina: ${this.player.stamina.toFixed(1)}`,
       `Rendered/Total Entities: ${this.entities.lastRenderedCount}/${this.entities.count} | Colliders: ${this.colliders.length}`,
       `Camera: (${Math.round(camera.x)}, ${Math.round(camera.y)}) | Pointer World: (${Math.round(worldPointer.x)}, ${Math.round(worldPointer.y)})`,
-      `Anim: ${this.player.animState} (${this.player.facing}) | Popups: ${this.gathering?.popups.length ?? 0} | Terrain: ${this.world?.terrainCanvas ? 'CACHED' : 'HEADLESS'}`,
+      `Anim: ${this.player.animState} (${this.player.facing}) | Popups: ${this.gathering?.popups.length ?? 0} | Crafting: ${this.showCrafting ? 'OPEN' : 'CLOSED'}`,
     ];
 
     ctx.save();
@@ -767,14 +1129,14 @@ export class ShelterScene extends BaseScene {
     ctx.strokeStyle = 'rgba(110, 198, 255, 0.4)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(18, 192, 620, 146, 8);
+    ctx.roundRect(18, 214, 620, 146, 8);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = '#9cd2ff';
     ctx.font = '400 12px Consolas, monospace';
     lines.forEach((line, index) => {
-      ctx.fillText(line, 32, 216 + index * 21);
+      ctx.fillText(line, 32, 238 + index * 21);
     });
     ctx.restore();
   }

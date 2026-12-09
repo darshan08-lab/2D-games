@@ -13,6 +13,7 @@ import { VirtualJoystick } from '../src/systems/VirtualJoystick.js';
 import { WildernessWorld } from '../src/world/WildernessWorld.js';
 import { InventorySystem } from '../src/systems/InventorySystem.js';
 import { GatheringSystem } from '../src/systems/GatheringSystem.js';
+import { CraftingSystem } from '../src/systems/CraftingSystem.js';
 import { Game } from '../src/core/Game.js';
 import { Entity } from '../src/entities/Entity.js';
 import { Survivor } from '../src/entities/Survivor.js';
@@ -720,6 +721,178 @@ test('Desktop hotkeys/clicks and mobile virtual ACT button trigger tool switch a
     game.loop.step(nowMs);
   }
   assert.ok(scene.inventory.getCount('fiber') >= 3);
+
+  game.destroy();
+});
+
+test('CraftingSystem tests all 7 recipes, prevents insufficient crafts, and deducts atomically', () => {
+  const events = new EventBus();
+  const inventory = new InventorySystem(events);
+  const gathering = new GatheringSystem(inventory, events);
+  const crafting = new CraftingSystem(inventory, events);
+  const entities = new EntityManager();
+  const colliders = [];
+  const interactables = [];
+  const player = new Survivor(400, 400, { walkBounds: { minX: 0, maxX: 1000, minY: 0, maxY: 1000 } });
+
+  // Attempt crafting with 0 resources -> blocked and nothing deducted
+  for (const recipe of crafting.recipes) {
+    const res = crafting.craft(recipe.id, { player, entities, colliders, interactables });
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'insufficient-materials');
+  }
+  assert.equal(inventory.getCount('wood'), 0);
+
+  // Give exact materials for all 7 recipes:
+  // wooden_axe: 3 wood, 1 stone, 2 fiber
+  // stone_hammer: 2 wood, 3 stone, 1 fiber
+  // rope: 3 fiber -> +1 rope
+  // wooden_planks: 2 wood -> +2 wooden_planks
+  // campfire: 4 wood, 3 stone, 2 leaves
+  // rainwater_collector: 2 wooden_planks, 1 rope, 3 leaves
+  // repair_tools: 1 wooden_planks, 1 stone, 1 rope (need extra rope + plank first)
+  inventory.addBundle({
+    wood: 13,
+    stone: 8,
+    fiber: 9,
+    leaves: 5,
+  });
+
+  // 1. Craft wooden_axe -> upgrades 'axe' to Wooden Axe (tier 2, +1 wood bonus, faster chop)
+  const axeRes = crafting.craft('wooden_axe');
+  assert.equal(axeRes.ok, true);
+  assert.equal(inventory.getTool('axe').name, 'Wooden Axe');
+  assert.equal(inventory.getTool('axe').tier, 2);
+  assert.equal(inventory.getCount('wood'), 10);
+
+  // Verify Wooden Axe grants +1 bonus wood (4 instead of 3) and drains durability
+  const pine = new TreeProp(430, 400, 1, 'pine');
+  gathering.setNodes([pine]);
+  assert.equal(gathering.tryStartGather(player, pine), true);
+  gathering.update(0.6, {});
+  assert.equal(inventory.getCount('wood'), 14);
+  assert.equal(inventory.getTool('axe').durability, 130);
+
+  // 2. Craft stone_hammer -> unlocks Stone Hammer [4] and mines rocks with +1 stone bonus
+  const hammerRes = crafting.craft('stone_hammer');
+  assert.equal(hammerRes.ok, true);
+  const hammer = inventory.getTool('stone_hammer');
+  assert.equal(hammer.unlocked, true);
+  assert.equal(inventory.equippedTool.id, 'stone_hammer');
+
+  const rock = new RockProp(430, 430, 22, 'slate');
+  gathering.setNodes([rock]);
+  assert.equal(gathering.tryStartGather(player, rock), true);
+  gathering.update(0.7, {});
+  assert.equal(inventory.getCount('stone'), 7); // 8 - 1 (axe) - 3 (hammer) + 3 (2+1 bonus)
+  assert.equal(hammer.durability, 150);
+
+  // 3. Craft rope (twice so we have 1 for collector and 1 for repair_tools)
+  assert.equal(crafting.craft('rope').ok, true);
+  assert.equal(crafting.craft('rope').ok, true);
+  assert.equal(inventory.getCount('rope'), 2);
+  assert.equal(inventory.getCount('fiber'), 0); // 9 - 2 - 1 - 6 = 0
+
+  // 4. Craft wooden_planks (twice -> 4 planks)
+  assert.equal(crafting.craft('wooden_planks').ok, true);
+  assert.equal(crafting.craft('wooden_planks').ok, true);
+  assert.equal(inventory.getCount('wooden_planks'), 4);
+
+  // 5. Craft campfire -> places CampfireStructure in world with collider & interactable
+  const campfireRes = crafting.craft('campfire', { player, entities, colliders, interactables });
+  assert.equal(campfireRes.ok, true);
+  assert.equal(entities.queryByTag('campfire').length, 1);
+  assert.equal(colliders.length, 1);
+  assert.equal(interactables.length, 1);
+
+  // Move player slightly so rainwater_collector places in another clear spot
+  player.x = 600;
+  // 6. Craft rainwater_collector -> reinforced by Stone Hammer, generates Water passively
+  const collectorRes = crafting.craft('rainwater_collector', {
+    player,
+    entities,
+    colliders,
+    interactables,
+  });
+  assert.equal(collectorRes.ok, true);
+  const collector = entities.queryByTag('rainwater_collector')[0];
+  assert.equal(collector.reinforced, true);
+  const waterBefore = inventory.getCount('water');
+  collector.update(3.0);
+  const collected = collector.onInteract(player, { inventory, gathering });
+  assert.ok(collected >= 2);
+  assert.equal(inventory.getCount('water'), waterBefore + collected);
+
+  // 7. Craft repair_tools -> restores durability on damaged Axe & Stone Hammer to 100%
+  assert.ok(inventory.getTool('axe').durability < inventory.getTool('axe').maxDurability);
+  const repairRes = crafting.craft('repair_tools');
+  assert.equal(repairRes.ok, true);
+  assert.equal(inventory.getTool('axe').durability, inventory.getTool('axe').maxDurability);
+  assert.equal(hammer.durability, hammer.maxDurability);
+
+  // Structure placement failure should NOT deduct resources
+  inventory.addBundle({ wood: 4, stone: 3, leaves: 2 });
+  const blockedRes = crafting.craft('campfire', {
+    player: { x: 10, y: 10, walkBounds: { minX: 100, maxX: 100, minY: 100, maxY: 100 }, facingVector: { x: 1, y: 0 } },
+    entities,
+    colliders: [{ type: 'rect', x: 0, y: 0, width: 500, height: 500 }],
+    interactables,
+  });
+  assert.equal(blockedRes.ok, false);
+  assert.equal(blockedRes.reason, 'no-space');
+  assert.equal(inventory.getCount('wood') >= 4, true);
+});
+
+test('Crafting UI opens with C, renders recipes, and crafts via UI click', () => {
+  const ctx = createMockCanvasContext();
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    focus: () => {},
+  };
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.start();
+  game.scenes.switchTo('shelter');
+  const scene = game.scenes.currentScene;
+  scene.inventory.addResource('fiber', 3);
+
+  // Open crafting panel with KeyC and render to populate hitboxes
+  game.input.pressKey('KeyC');
+  nowMs += 20;
+  game.loop.step(nowMs);
+  game.input.releaseKey('KeyC');
+  assert.equal(scene.showCrafting, true);
+
+  // Click recipe row 2 ('rope') and click CRAFT button
+  const ropeRow = scene._craftingHitboxes.rowRects[2];
+  scene._handlePointerClick(ropeRow.x + 10, ropeRow.y + 10, game.context);
+  assert.equal(scene.crafting.selectedRecipe.id, 'rope');
+
+  const craftBtn = scene._craftingHitboxes.craftButtonRect;
+  scene._handlePointerClick(craftBtn.x + 10, craftBtn.y + 10, game.context);
+  assert.equal(scene.inventory.getCount('rope'), 1);
+  assert.equal(scene.inventory.getCount('fiber'), 0);
 
   game.destroy();
 });

@@ -464,7 +464,7 @@ export class Survivor extends Entity {
     ctx.rotate(dirAngle + swing);
 
     if (toolId === 'axe' || this.gatherState.actionType === 'chop') {
-      // Hatchet handle & steel head
+      // Hatchet / Wooden Axe handle & steel head
       ctx.strokeStyle = '#9c6e44';
       ctx.lineWidth = 3;
       ctx.beginPath();
@@ -474,6 +474,20 @@ export class Survivor extends Entity {
 
       ctx.fillStyle = '#b9c8d8';
       ctx.fillRect(20, -7, 6, 9);
+    } else if (toolId === 'stone_hammer') {
+      // Stone Hammer shaft & heavy stone mallet head
+      ctx.strokeStyle = '#8b623d';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(8, 6);
+      ctx.lineTo(24, -2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#7f90a2';
+      ctx.strokeStyle = '#b8c8d8';
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(19, -9, 9, 13);
+      ctx.strokeRect(19, -9, 9, 13);
     } else if (toolId === 'pickaxe' || this.gatherState.actionType === 'mine') {
       // Pickaxe shaft & curved head
       ctx.strokeStyle = '#8b623d';
