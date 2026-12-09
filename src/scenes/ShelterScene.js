@@ -2,16 +2,18 @@ import { BaseScene } from './BaseScene.js';
 import { EntityManager } from '../systems/EntityManager.js';
 import { WeatherParticle } from '../entities/WeatherParticle.js';
 import { Survivor } from '../entities/Survivor.js';
-import { TreeProp, RockProp, BuildingBlock } from '../entities/WorldProp.js';
+import { WildernessWorld } from '../world/WildernessWorld.js';
 
 /**
- * Interactive Phase 2 Shelter Outpost scene featuring solid buildings, trees, rocks,
- * map boundary clamping, interactable stations, stamina HUD, and virtual joystick support.
+ * Interactive Storm Shelter scene featuring a 3200x2200 wilderness world,
+ * cached ground terrain, frustum-culled props, open building areas,
+ * exploration interactables, and a live minimap.
  */
 export class ShelterScene extends BaseScene {
   constructor() {
     super();
     this.entities = new EntityManager();
+    this.world = null;
     this.player = null;
     this.colliders = [];
     this.interactables = [];
@@ -26,8 +28,8 @@ export class ShelterScene extends BaseScene {
     this.toastTimer = 0;
 
     this.shelterBounds = {
-      x: 560,
-      y: 340,
+      x: 1200,
+      y: 860,
       width: 800,
       height: 380,
     };
@@ -42,23 +44,32 @@ export class ShelterScene extends BaseScene {
     this.toastText = '';
     this.toastTimer = 0;
 
-    const world = context.config.worldBounds;
+    const worldBounds = context.config.worldBounds;
     const playerCfg = context.config.player;
 
-    this._buildShelterStructures();
-    this._buildExteriorObstacles();
+    this.world = new WildernessWorld(worldBounds);
+    const built = this.world.populate(this.entities);
+    this.colliders = built.colliders;
+    this.shelterBounds = built.shelterBounds;
+
     this._buildInteractables();
 
-    for (let i = 0; i < context.config.rainCount + 50; i += 1) {
-      this.entities.add(new WeatherParticle(world.width, world.height, { windVx: -220, zIndex: 25 }));
+    for (let i = 0; i < context.config.rainCount + 40; i += 1) {
+      const drop = new WeatherParticle(
+        context.config.logicalWidth,
+        context.config.logicalHeight,
+        { windVx: -220, zIndex: 25 }
+      );
+      drop.skipCulling = true;
+      this.entities.add(drop);
     }
 
     const pad = playerCfg?.radius ?? 15;
     const walkBounds = {
-      minX: pad + 4,
-      maxX: world.width - pad - 4,
-      minY: pad + 4,
-      maxY: world.height - pad - 4,
+      minX: pad + 6,
+      maxX: worldBounds.width - pad - 6,
+      minY: pad + 6,
+      maxY: worldBounds.height - pad - 6,
     };
 
     this.player = this.entities.add(
@@ -80,6 +91,7 @@ export class ShelterScene extends BaseScene {
     this.entities.clear();
     this.colliders = [];
     this.interactables = [];
+    this.world = null;
     this.player = null;
     if (context.loop.isPaused) {
       context.loop.resume();
@@ -123,7 +135,6 @@ export class ShelterScene extends BaseScene {
 
     this.entities.update(dt, { ...context, interactables: this.interactables });
 
-    // Smooth camera following with subtle directional look-ahead
     const lookTarget = {
       x: this.player.x + this.player.vx * 0.16,
       y: this.player.y + this.player.vy * 0.16,
@@ -137,7 +148,7 @@ export class ShelterScene extends BaseScene {
   }
 
   render(ctx, _alpha, context) {
-    const { logicalWidth: w, logicalHeight: h, worldBounds, palette } = context.config;
+    const { logicalWidth: w, logicalHeight: h, palette } = context.config;
 
     const sky = ctx.createLinearGradient(0, 0, 0, h);
     sky.addColorStop(0, palette.skyTop);
@@ -149,12 +160,13 @@ export class ShelterScene extends BaseScene {
     ctx.save();
     context.camera.applyTransform(ctx);
 
-    this._renderWorldEnvironment(ctx, worldBounds, palette);
+    this.world?.renderGround(ctx, context.camera);
     this._renderShelterInterior(ctx, palette);
+    this._renderRelayBeacon(ctx, palette);
     this._renderInteractables(ctx, palette);
 
     if (this.showDebug && this.player) {
-      this._renderDebugColliders(ctx);
+      this._renderDebugColliders(ctx, context.camera);
     }
 
     this.entities.render(ctx, context);
@@ -167,8 +179,9 @@ export class ShelterScene extends BaseScene {
       ctx.fillRect(0, 0, w, h);
     }
 
-    // Screen-space HUD & virtual touch controls
+    // Screen-space HUD, minimap & virtual touch controls
     this._renderHud(ctx, w, h, palette, context);
+    this._renderMinimap(ctx, w, palette, context);
 
     context.input.joystick.render(ctx, {
       canInteract: Boolean(this.player?.nearestInteractable),
@@ -184,111 +197,12 @@ export class ShelterScene extends BaseScene {
     }
   }
 
-  _buildShelterStructures() {
-    const b = this.shelterBounds;
-    const wallT = 22;
-    const southDoorWidth = 110;
-    const southDoorLeft = b.x + b.width / 2 - southDoorWidth / 2;
-    const eastDoorHeight = 92;
-    const eastDoorTop = b.y + b.height / 2 - eastDoorHeight / 2;
-
-    const wallSegments = [
-      // North wall (full)
-      { x: b.x, y: b.y, width: b.width, height: wallT },
-      // West wall (full)
-      { x: b.x, y: b.y, width: wallT, height: b.height },
-      // South wall (split for doorway)
-      { x: b.x, y: b.y + b.height - wallT, width: southDoorLeft - b.x, height: wallT },
-      {
-        x: southDoorLeft + southDoorWidth,
-        y: b.y + b.height - wallT,
-        width: b.x + b.width - (southDoorLeft + southDoorWidth),
-        height: wallT,
-      },
-      // East wall (split for doorway)
-      { x: b.x + b.width - wallT, y: b.y, width: wallT, height: eastDoorTop - b.y },
-      {
-        x: b.x + b.width - wallT,
-        y: eastDoorTop + eastDoorHeight,
-        width: wallT,
-        height: b.y + b.height - (eastDoorTop + eastDoorHeight),
-      },
-      // Interior solid stations
-      { x: b.x + 56, y: b.y + 62, width: 108, height: 66 }, // Generator
-      { x: b.x + 345, y: b.y + 52, width: 110, height: 52 }, // Radio console
-      { x: b.x + b.width - 178, y: b.y + 66, width: 118, height: 54 }, // Supply crates
-    ];
-
-    for (const seg of wallSegments) {
-      this.colliders.push({ type: 'rect', ...seg, kind: 'building' });
-    }
-
-    // Exterior outbuildings
-    const outbuildings = [
-      new BuildingBlock({
-        x: 240,
-        y: 380,
-        width: 170,
-        height: 130,
-        label: 'TOOL SHED',
-      }),
-      new BuildingBlock({
-        x: 1500,
-        y: 260,
-        width: 190,
-        height: 120,
-        label: 'WATCHTOWER',
-      }),
-    ];
-
-    for (const bld of outbuildings) {
-      this.entities.add(bld);
-      this.colliders.push(bld.collider);
-    }
-  }
-
-  _buildExteriorObstacles() {
-    const treePositions = [
-      [150, 170, 1.15],
-      [330, 190, 0.95],
-      [510, 150, 1.1],
-      [820, 165, 1.0],
-      [1120, 145, 1.2],
-      [1390, 175, 0.95],
-      [1760, 180, 1.1],
-      [165, 670, 1.05],
-      [350, 770, 1.15],
-      [210, 930, 1.25],
-      [630, 910, 1.0],
-      [1290, 920, 1.15],
-      [1640, 820, 1.1],
-      [1780, 620, 1.0],
-      [1770, 940, 1.2],
-    ];
-
-    for (const [tx, ty, scale] of treePositions) {
-      const tree = this.entities.add(new TreeProp(tx, ty, scale));
-      this.colliders.push(tree.collider);
-    }
-
-    const rockPositions = [
-      [430, 260, 26],
-      [1040, 240, 22],
-      [460, 650, 24],
-      [1460, 660, 28],
-      [960, 890, 30],
-      [1520, 930, 24],
-      [140, 480, 25],
-    ];
-
-    for (const [rx, ry, radius] of rockPositions) {
-      const rock = this.entities.add(new RockProp(rx, ry, radius));
-      this.colliders.push(rock.collider);
-    }
-  }
-
   _buildInteractables() {
     const b = this.shelterBounds;
+    const rc = this.world.rangerCabinBounds;
+    const fg = this.world.fuelGarageBounds;
+    const rr = this.world.relayRuinsBounds;
+
     this.interactables = [
       {
         id: 'generator',
@@ -326,15 +240,35 @@ export class ShelterScene extends BaseScene {
         },
       },
       {
+        id: 'ranger_cache',
+        label: 'Ranger Log',
+        x: rc.x + 190,
+        y: rc.y + 120,
+        interactRadius: 18,
+        onInteract: () => {
+          this._showToast('Ranger Log: NW Pond trails flooded; fuel left at East Garage');
+        },
+      },
+      {
+        id: 'fuel_locker',
+        label: 'Fuel Locker',
+        x: fg.x + 310,
+        y: fg.y + 88,
+        interactRadius: 20,
+        onInteract: () => {
+          this._showToast('Fuel Locker: 2 Reserve Diesel Cans Secured');
+        },
+      },
+      {
         id: 'beacon',
         label: 'Storm Beacon',
-        x: 1525,
-        y: 520,
-        interactRadius: 18,
+        x: rr.x + rr.width / 2,
+        y: rr.y + rr.height / 2,
+        interactRadius: 20,
         onInteract: () => {
           this.beaconActive = !this.beaconActive;
           this._showToast(
-            this.beaconActive ? 'Perimeter Beacon: ONLINE' : 'Perimeter Beacon: STANDBY'
+            this.beaconActive ? 'Relay Beacon: ONLINE' : 'Relay Beacon: STANDBY'
           );
         },
       },
@@ -343,52 +277,33 @@ export class ShelterScene extends BaseScene {
 
   _showToast(message) {
     this.toastText = message;
-    this.toastTimer = 2.6;
+    this.toastTimer = 2.8;
   }
 
-  _renderWorldEnvironment(ctx, worldBounds, palette) {
-    ctx.fillStyle = '#090f18';
-    ctx.fillRect(0, 0, worldBounds.width, worldBounds.height);
+  _renderRelayBeacon(ctx, palette) {
+    const rr = this.world.relayRuinsBounds;
+    const bx = rr.x + rr.width / 2;
+    const by = rr.y + rr.height / 2;
 
-    // Subtle terrain grid
-    ctx.strokeStyle = 'rgba(110, 155, 200, 0.05)';
-    ctx.lineWidth = 1;
-    for (let x = 0; x <= worldBounds.width; x += 80) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, worldBounds.height);
-      ctx.stroke();
-    }
-    for (let y = 0; y <= worldBounds.height; y += 80) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(worldBounds.width, y);
-      ctx.stroke();
-    }
-
-    // Map boundary perimeter border
-    ctx.strokeStyle = 'rgba(229, 107, 111, 0.45)';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(4, 4, worldBounds.width - 8, worldBounds.height - 8);
-
-    // Dirt footpath out from South & East doorways
-    ctx.fillStyle = '#151d28';
-    ctx.fillRect(920, this.shelterBounds.y + this.shelterBounds.height - 8, 80, 140);
-    ctx.fillRect(this.shelterBounds.x + this.shelterBounds.width - 8, 495, 190, 72);
-
-    // Exterior Perimeter Beacon pedestal
+    ctx.save();
     ctx.fillStyle = '#253344';
     ctx.strokeStyle = '#4e6885';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(1525, 520, 14, 0, Math.PI * 2);
+    ctx.arc(bx, by, 16, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = this.beaconActive ? palette.accentCyan : '#4a5a6c';
     ctx.beginPath();
-    ctx.arc(1525, 520, 6, 0, Math.PI * 2);
+    ctx.arc(bx, by, 7, 0, Math.PI * 2);
     ctx.fill();
+
+    ctx.fillStyle = 'rgba(229, 237, 247, 0.55)';
+    ctx.font = '600 11px Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('RELAY BEACON', bx, by + 32);
+    ctx.restore();
   }
 
   _renderShelterInterior(ctx, palette) {
@@ -407,7 +322,7 @@ export class ShelterScene extends BaseScene {
       ctx.stroke();
     }
 
-    // Reinforced shelter wall segments (drawn from building colliders inside shelter bounds)
+    // Reinforced shelter wall segments
     ctx.fillStyle = palette.shelterHull;
     ctx.strokeStyle = palette.shelterTrim;
     ctx.lineWidth = 2;
@@ -504,21 +419,26 @@ export class ShelterScene extends BaseScene {
     ctx.restore();
   }
 
-  _renderDebugColliders(ctx) {
+  _renderDebugColliders(ctx, camera) {
     ctx.save();
-    ctx.strokeStyle = 'rgba(229, 107, 111, 0.75)';
+    ctx.strokeStyle = 'rgba(229, 107, 111, 0.72)';
     ctx.lineWidth = 1.5;
     for (const col of this.colliders) {
       if (col.type === 'circle') {
+        if (!camera.isRectVisible(col.x - col.radius, col.y - col.radius, col.radius * 2, col.radius * 2, 32)) {
+          continue;
+        }
         ctx.beginPath();
         ctx.arc(col.x, col.y, col.radius, 0, Math.PI * 2);
         ctx.stroke();
       } else {
+        if (!camera.isRectVisible(col.x, col.y, col.width, col.height, 32)) {
+          continue;
+        }
         ctx.strokeRect(col.x, col.y, col.width, col.height);
       }
     }
 
-    // Player collider + interaction range
     ctx.strokeStyle = '#5cd69c';
     ctx.beginPath();
     ctx.arc(this.player.x, this.player.y, this.player.radius, 0, Math.PI * 2);
@@ -535,6 +455,7 @@ export class ShelterScene extends BaseScene {
   _renderHud(ctx, w, h, palette, context) {
     const player = this.player;
     const staminaPct = player ? player.stamina / player.maxStamina : 1;
+    const zoneName = this.world && player ? this.world.getZoneAt(player.x, player.y) : 'Wilderness';
 
     ctx.save();
 
@@ -543,20 +464,19 @@ export class ShelterScene extends BaseScene {
     ctx.strokeStyle = 'rgba(110, 198, 255, 0.28)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(18, 18, 326, 104, 8);
+    ctx.roundRect(18, 18, 344, 112, 8);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = palette.accentCyan;
     ctx.font = '600 12px Consolas, monospace';
-    ctx.fillText('STORM SHELTER // PHASE 02', 34, 40);
+    ctx.fillText(`STORM SHELTER // ${zoneName.toUpperCase()}`, 34, 40);
 
     ctx.fillStyle = palette.textPrimary;
     ctx.font = '500 13px "Segoe UI", system-ui, sans-serif';
     const stateLabel = player ? `${player.animState.toUpperCase()} (${player.facing.toUpperCase()})` : '--';
     ctx.fillText(`FPS: ${context.loop.fps || '--'}   |   State: ${stateLabel}`, 34, 62);
 
-    // Stamina label & bar
     ctx.fillStyle = player?.isExhausted ? palette.danger : palette.textMuted;
     ctx.font = '600 11px Consolas, monospace';
     ctx.fillText(
@@ -564,12 +484,12 @@ export class ShelterScene extends BaseScene {
         ? `STAMINA EXHAUSTED (${Math.round(player.stamina)}%)`
         : `STAMINA ${Math.round(staminaPct * 100)}%`,
       34,
-      84
+      86
     );
 
     ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
     ctx.beginPath();
-    ctx.roundRect(34, 92, 294, 12, 4);
+    ctx.roundRect(34, 96, 312, 12, 4);
     ctx.fill();
 
     ctx.fillStyle = player?.isExhausted
@@ -578,7 +498,7 @@ export class ShelterScene extends BaseScene {
         ? palette.warmLantern
         : palette.success;
     ctx.beginPath();
-    ctx.roundRect(34, 92, Math.max(0, 294 * staminaPct), 12, 4);
+    ctx.roundRect(34, 96, Math.max(0, 312 * staminaPct), 12, 4);
     ctx.fill();
 
     // Interaction toast banner
@@ -619,18 +539,83 @@ export class ShelterScene extends BaseScene {
     ctx.restore();
   }
 
+  _renderMinimap(ctx, w, palette, context) {
+    if (!this.world || !this.player) return;
+
+    const mapW = 176;
+    const mapH = 121;
+    const mx = w - mapW - 18;
+    const my = 18;
+    const sx = mapW / this.world.width;
+    const sy = mapH / this.world.height;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(8, 14, 22, 0.84)';
+    ctx.strokeStyle = 'rgba(110, 198, 255, 0.32)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(mx, my, mapW, mapH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    // Ponds
+    ctx.fillStyle = 'rgba(42, 114, 156, 0.72)';
+    for (const p of this.world.ponds) {
+      ctx.beginPath();
+      ctx.ellipse(mx + p.x * sx, my + p.y * sy, p.rx * sx, p.ry * sy, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Buildings & open ruins
+    const buildings = [
+      { rect: this.world.shelterBounds, color: '#4f7396' },
+      { rect: this.world.rangerCabinBounds, color: '#705540' },
+      { rect: this.world.fuelGarageBounds, color: '#586e85' },
+      { rect: this.world.relayRuinsBounds, color: '#4d6175' },
+    ];
+    for (const b of buildings) {
+      ctx.fillStyle = b.color;
+      ctx.fillRect(
+        mx + b.rect.x * sx,
+        my + b.rect.y * sy,
+        Math.max(3, b.rect.width * sx),
+        Math.max(3, b.rect.height * sy)
+      );
+    }
+
+    // Camera viewport indicator
+    const cam = context.camera;
+    ctx.strokeStyle = 'rgba(234, 242, 251, 0.36)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(
+      mx + cam.x * sx,
+      my + cam.y * sy,
+      cam.viewportWidth * sx,
+      cam.viewportHeight * sy
+    );
+
+    // Player marker
+    ctx.fillStyle = palette.warmLantern;
+    ctx.beginPath();
+    ctx.arc(mx + this.player.x * sx, my + this.player.y * sy, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
   _renderDebugOverlay(ctx, context) {
     const { layout } = context.scaler;
     const { loop, camera, input } = context;
     const worldPointer = camera.screenToWorld(input.pointer.x, input.pointer.y);
+    const zoneName = this.world ? this.world.getZoneAt(this.player.x, this.player.y) : '--';
 
     const lines = [
-      `FPS: ${loop.fps} (${loop.frameTimeMs.toFixed(1)} ms) | Ticks: ${loop.tickCount}`,
+      `FPS: ${loop.fps} (${loop.frameTimeMs.toFixed(1)} ms) | Ticks: ${loop.tickCount} | Zone: ${zoneName}`,
       `Logical: ${context.config.logicalWidth}x${context.config.logicalHeight} | Backing: ${layout.backingWidth}x${layout.backingHeight} | DPR: ${layout.effectiveDpr}`,
       `Player: (${Math.round(this.player.x)}, ${Math.round(this.player.y)}) | Vel: (${Math.round(this.player.vx)}, ${Math.round(this.player.vy)}) | Stamina: ${this.player.stamina.toFixed(1)}`,
-      `Anim: ${this.player.animState} | Facing: ${this.player.facing} | Colliders: ${this.colliders.length} | Entities: ${this.entities.count}`,
+      `Rendered/Total Entities: ${this.entities.lastRenderedCount}/${this.entities.count} | Colliders: ${this.colliders.length}`,
       `Camera: (${Math.round(camera.x)}, ${Math.round(camera.y)}) | Pointer World: (${Math.round(worldPointer.x)}, ${Math.round(worldPointer.y)})`,
-      `Joystick: (${input.joystick.vector.x.toFixed(2)}, ${input.joystick.vector.y.toFixed(2)}) | Keys: ${input.getActiveKeys().join(', ') || 'none'}`,
+      `Anim: ${this.player.animState} (${this.player.facing}) | Terrain Cache: ${this.world?.terrainCanvas ? 'ON' : 'HEADLESS'}`,
     ];
 
     ctx.save();
@@ -638,14 +623,14 @@ export class ShelterScene extends BaseScene {
     ctx.strokeStyle = 'rgba(110, 198, 255, 0.4)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(18, 134, 620, 146, 8);
+    ctx.roundRect(18, 142, 620, 146, 8);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = '#9cd2ff';
     ctx.font = '400 12px Consolas, monospace';
     lines.forEach((line, index) => {
-      ctx.fillText(line, 32, 158 + index * 21);
+      ctx.fillText(line, 32, 166 + index * 21);
     });
     ctx.restore();
   }

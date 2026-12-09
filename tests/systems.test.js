@@ -10,11 +10,19 @@ import { EntityManager } from '../src/systems/EntityManager.js';
 import { Camera2D } from '../src/systems/Camera2D.js';
 import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { VirtualJoystick } from '../src/systems/VirtualJoystick.js';
+import { WildernessWorld } from '../src/world/WildernessWorld.js';
 import { Game } from '../src/core/Game.js';
 import { Entity } from '../src/entities/Entity.js';
 import { Survivor } from '../src/entities/Survivor.js';
 import { WeatherParticle } from '../src/entities/WeatherParticle.js';
-import { TreeProp, RockProp, BuildingBlock } from '../src/entities/WorldProp.js';
+import {
+  TreeProp,
+  BushProp,
+  RockProp,
+  PondEntity,
+  AbandonedProp,
+  BuildingBlock,
+} from '../src/entities/WorldProp.js';
 
 test('computeCanvasLayout preserves 16:9 aspect ratio and clamps DPR', () => {
   const wide = computeCanvasLayout(1920, 800, 1280, 720, 3, 2);
@@ -228,7 +236,9 @@ function createMockCanvasContext() {
     save: noop,
     restore: noop,
     scale: noop,
+    rotate: noop,
     translate: noop,
+    drawImage: noop,
     setTransform: noop,
     setLineDash: noop,
     clearRect: noop,
@@ -451,4 +461,123 @@ test('Game boots, renders TitleScene, transitions to ShelterScene, and handles i
 
   game.destroy();
   assert.equal(game.loop.isRunning, false);
+});
+
+test('WildernessWorld populates forests, bushes, ponds, and open buildings cleanly', () => {
+  const world = new WildernessWorld({ width: 3200, height: 2200 });
+  const manager = new EntityManager();
+  const { colliders } = world.populate(manager);
+
+  const trees = manager.queryByTag('tree');
+  const bushes = manager.queryByTag('bush');
+  const rocks = manager.queryByTag('rock');
+  const ponds = manager.queryByTag('pond');
+  const abandoned = manager.queryByTag('abandoned');
+
+  assert.ok(trees.length >= 60);
+  assert.ok(bushes.length >= 40);
+  assert.ok(rocks.length >= 20);
+  assert.equal(ponds.length, 2);
+  assert.ok(abandoned.length >= 8);
+  assert.ok(colliders.length > 150);
+
+  // Check zone lookup
+  assert.equal(world.getZoneAt(1600, 1050), 'Main Storm Shelter');
+  assert.equal(world.getZoneAt(620, 1060), 'Abandoned Ranger Cabin');
+  assert.equal(world.getZoneAt(2490, 890), 'Old Fuel Garage');
+  assert.equal(world.getZoneAt(1600, 1745), 'South Relay Ruins');
+  assert.equal(world.getZoneAt(520, 450), 'Northwest Forest Pond');
+
+  // No trees or rocks inside Main Shelter interior
+  const insideShelter = [...trees, ...rocks, ...bushes].filter(
+    (e) =>
+      e.x >= world.shelterBounds.x &&
+      e.x <= world.shelterBounds.x + world.shelterBounds.width &&
+      e.y >= world.shelterBounds.y &&
+      e.y <= world.shelterBounds.y + world.shelterBounds.height
+  );
+  assert.equal(insideShelter.length, 0);
+
+  // Pond collider blocks deep water at (520, 450)
+  const pondBlock = CollisionSystem.resolveMovement(520, 450, 15, colliders, {
+    minX: 20,
+    maxX: 3180,
+    minY: 20,
+    maxY: 2180,
+  });
+  assert.equal(pondBlock.collided, true);
+
+  // Open building interior in Ranger Cabin (620, 1060) is walkable without collision
+  const cabinCenter = CollisionSystem.resolveMovement(620, 1060, 15, colliders, {
+    minX: 20,
+    maxX: 3180,
+    minY: 20,
+    maxY: 2180,
+  });
+  assert.equal(cabinCenter.collided, false);
+});
+
+test('EntityManager frustum-culls offscreen entities and ShelterScene scrolls camera', () => {
+  const camera = new Camera2D({
+    viewportWidth: 1280,
+    viewportHeight: 720,
+    worldBounds: { width: 3200, height: 2200 },
+  });
+  camera.centerOn(1600, 1050);
+
+  const manager = new EntityManager();
+  manager.add(new TreeProp(1600, 1050, 1, 'oak')); // visible
+  manager.add(new BushProp(1660, 1080, 18, 'berry')); // visible
+  manager.add(new TreeProp(100, 100, 1, 'pine')); // offscreen
+  manager.add(new PondEntity(2800, 1900, 120, 80)); // offscreen
+
+  const ctx = createMockCanvasContext();
+  manager.render(ctx, { camera });
+  assert.equal(manager.count, 4);
+  assert.equal(manager.lastRenderedCount, 2);
+
+  // Also test live ShelterScene camera scroll & culling via Game
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    focus: () => {},
+  };
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.start();
+  game.scenes.switchTo('shelter');
+  const scene = game.scenes.currentScene;
+  const initialCamY = game.camera.y;
+
+  // Walk south out of the shelter doorway
+  game.input.pressKey('KeyS');
+  for (let i = 0; i < 30; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.ok(game.camera.y > initialCamY);
+  assert.ok(scene.entities.lastRenderedCount < scene.entities.count);
+  assert.ok(scene.interactables.length >= 6);
+
+  game.destroy();
 });

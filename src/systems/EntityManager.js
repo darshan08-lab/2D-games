@@ -9,6 +9,7 @@ export class EntityManager {
     this._pendingRemove = new Set();
     this._isIterating = false;
     this._needsSort = false;
+    this.lastRenderedCount = 0;
   }
 
   /**
@@ -100,19 +101,40 @@ export class EntityManager {
   }
 
   /**
-   * Renders all active entities sorted by zIndex.
+   * Renders all active entities sorted by zIndex, applying camera frustum culling when available.
    * @param {CanvasRenderingContext2D} ctx
    * @param {object} context
    */
-  render(ctx, context) {
+  render(ctx, context = {}) {
     this._flushQueues();
     this._isIterating = true;
+    const camera = context.camera;
+    const canCull = camera && typeof camera.isRectVisible === 'function';
+    let rendered = 0;
+
     for (const entity of this._entities) {
       if (!entity.active || entity.destroyed) continue;
-      if (typeof entity.render === 'function') {
-        entity.render(ctx, context);
+      if (typeof entity.render !== 'function') continue;
+
+      if (canCull && !entity.skipCulling) {
+        const b = typeof entity.getRenderBounds === 'function'
+          ? entity.getRenderBounds()
+          : {
+              x: entity.x - (entity.width ?? 32),
+              y: entity.y - (entity.height ?? 32),
+              width: (entity.width ?? 32) * 2,
+              height: (entity.height ?? 32) * 2,
+            };
+        if (!camera.isRectVisible(b.x, b.y, b.width, b.height, 96)) {
+          continue;
+        }
       }
+
+      entity.render(ctx, context);
+      rendered += 1;
     }
+
+    this.lastRenderedCount = rendered;
     this._isIterating = false;
     this._flushQueues();
   }

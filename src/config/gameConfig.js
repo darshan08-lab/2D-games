@@ -3,15 +3,15 @@
  */
 export const GAME_CONFIG = Object.freeze({
   title: 'Storm Shelter',
-  phaseLabel: 'PHASE 02 — PLAYER MOVEMENT & ANIMATION',
+  phaseLabel: 'PHASE 03 — WILDERNESS WORLD & ENVIRONMENT',
   logicalWidth: 1280,
   logicalHeight: 720,
   maxDpr: 2,
   fixedTimeStep: 1 / 60,
   maxFrameDelta: 0.05,
   worldBounds: {
-    width: 1920,
-    height: 1080,
+    width: 3200,
+    height: 2200,
   },
   player: {
     radius: 15,

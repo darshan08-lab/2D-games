@@ -116,6 +116,26 @@ export class Camera2D {
     };
   }
 
+  /**
+   * Returns true if a world-space AABB overlaps the current camera viewport (plus margin).
+   * Used for frustum culling static/dynamic props without reducing visual density.
+   * @param {number} x
+   * @param {number} y
+   * @param {number} width
+   * @param {number} height
+   * @param {number} [margin=64]
+   */
+  isRectVisible(x, y, width, height, margin = 64) {
+    const viewW = this.viewportWidth / this.zoom;
+    const viewH = this.viewportHeight / this.zoom;
+    return (
+      x + width >= this.x - margin &&
+      x <= this.x + viewW + margin &&
+      y + height >= this.y - margin &&
+      y <= this.y + viewH + margin
+    );
+  }
+
   _clampToBounds() {
     if (!this.worldBounds) return;
     const viewW = this.viewportWidth / this.zoom;

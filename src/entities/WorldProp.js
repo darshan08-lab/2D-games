@@ -1,64 +1,225 @@
 import { Entity } from './Entity.js';
 
 /**
- * Storm-swept pine tree obstacle with solid trunk collider and swaying canopy.
+ * Top-down wilderness tree with multiple species variants ('pine', 'oak', 'dead'),
+ * wind-swaying canopy, and solid trunk collider.
  */
 export class TreeProp extends Entity {
   /**
    * @param {number} x Trunk center X
    * @param {number} y Trunk center Y
    * @param {number} [scale=1]
+   * @param {'pine' | 'oak' | 'dead'} [variant='pine']
    */
-  constructor(x, y, scale = 1) {
-    super({ x, y, width: 64 * scale, height: 84 * scale, zIndex: 12, tags: ['obstacle', 'tree'] });
+  constructor(x, y, scale = 1, variant = 'pine') {
+    super({
+      x,
+      y,
+      width: 72 * scale,
+      height: 72 * scale,
+      zIndex: 14,
+      tags: ['obstacle', 'tree'],
+    });
     this.scale = scale;
-    this.swayPhase = Math.random() * Math.PI * 2;
+    this.variant = variant;
+    this.swayPhase = (x * 0.013 + y * 0.017) % (Math.PI * 2);
     this.collider = {
       type: 'circle',
       x,
       y,
-      radius: 16 * scale,
+      radius: (variant === 'dead' ? 12 : 16) * scale,
       kind: 'tree',
     };
   }
 
+  getRenderBounds() {
+    const r = 52 * this.scale;
+    return { x: this.x - r, y: this.y - r, width: r * 2, height: r * 2 };
+  }
+
   update(dt) {
-    this.swayPhase += dt * 2.2;
+    this.swayPhase += dt * 2.1;
   }
 
   render(ctx) {
     const s = this.scale;
-    const sway = Math.sin(this.swayPhase) * 3.5 * s;
+    const sway = Math.sin(this.swayPhase) * 3.2 * s;
 
     ctx.save();
     ctx.translate(this.x, this.y);
 
-    // Ground shadow
+    // Top-down cast shadow
     ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
     ctx.beginPath();
-    ctx.ellipse(4 * s, 8 * s, 28 * s, 12 * s, 0, 0, Math.PI * 2);
+    ctx.ellipse(8 * s, 10 * s, 30 * s, 22 * s, 0.25, 0, Math.PI * 2);
     ctx.fill();
 
-    // Trunk
-    ctx.fillStyle = '#3b2b22';
-    ctx.fillRect(-6 * s, -14 * s, 12 * s, 22 * s);
+    if (this.variant === 'dead') {
+      this._renderDeadSnag(ctx, s);
+      ctx.restore();
+      return;
+    }
 
-    // Layered pine canopy
-    const layers = [
-      { y: -12 * s, w: 30 * s, h: 28 * s, color: '#142a26', swayFactor: 0.4 },
-      { y: -28 * s, w: 24 * s, h: 26 * s, color: '#193832', swayFactor: 0.7 },
-      { y: -44 * s, w: 17 * s, h: 24 * s, color: '#214840', swayFactor: 1.0 },
+    // Trunk base
+    ctx.fillStyle = '#3a291f';
+    ctx.beginPath();
+    ctx.arc(0, 0, 9 * s, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (this.variant === 'oak') {
+      this._renderOakCanopy(ctx, s, sway);
+    } else {
+      this._renderPineCanopy(ctx, s, sway);
+    }
+
+    ctx.restore();
+  }
+
+  _renderPineCanopy(ctx, s, sway) {
+    const rings = [
+      { r: 34 * s, color: '#112722', ox: sway * 0.35, oy: 0 },
+      { r: 26 * s, color: '#17362e', ox: sway * 0.65, oy: -2 * s },
+      { r: 17 * s, color: '#214a3e', ox: sway, oy: -4 * s },
     ];
-
-    for (const layer of layers) {
-      const offsetX = sway * layer.swayFactor;
-      ctx.fillStyle = layer.color;
+    for (const ring of rings) {
+      ctx.fillStyle = ring.color;
       ctx.beginPath();
-      ctx.moveTo(offsetX, layer.y - layer.h);
-      ctx.lineTo(layer.w + offsetX * 0.5, layer.y);
-      ctx.lineTo(-layer.w + offsetX * 0.5, layer.y);
+      for (let i = 0; i < 10; i += 1) {
+        const ang = (i / 10) * Math.PI * 2;
+        const rad = ring.r * (i % 2 === 0 ? 1 : 0.78);
+        const px = ring.ox + Math.cos(ang) * rad;
+        const py = ring.oy + Math.sin(ang) * rad;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
       ctx.closePath();
       ctx.fill();
+    }
+  }
+
+  _renderOakCanopy(ctx, s, sway) {
+    const lobes = [
+      [-14 * s, -8 * s, 20 * s, '#173124'],
+      [14 * s, -6 * s, 19 * s, '#1a3829'],
+      [-8 * s, 13 * s, 18 * s, '#152c21'],
+      [11 * s, 11 * s, 17 * s, '#1d3e2d'],
+      [0, 0, 22 * s, '#234b36'],
+    ];
+    for (const [lx, ly, lr, color] of lobes) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(lx + sway * 0.55, ly + sway * 0.2, lr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  _renderDeadSnag(ctx, s) {
+    ctx.strokeStyle = '#4e4239';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 6 * s;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-18 * s, -16 * s);
+    ctx.moveTo(0, 0);
+    ctx.lineTo(20 * s, -10 * s);
+    ctx.moveTo(0, 0);
+    ctx.lineTo(6 * s, 19 * s);
+    ctx.stroke();
+
+    ctx.fillStyle = '#3c312a';
+    ctx.beginPath();
+    ctx.arc(0, 0, 10 * s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/**
+ * Top-down wild bush / bramble thicket with soft circular collision.
+ */
+export class BushProp extends Entity {
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {number} [radius=18]
+   * @param {'bramble' | 'fern' | 'berry'} [variant='bramble']
+   */
+  constructor(x, y, radius = 18, variant = 'bramble') {
+    super({
+      x,
+      y,
+      width: radius * 2,
+      height: radius * 2,
+      zIndex: 11,
+      tags: ['obstacle', 'bush'],
+    });
+    this.radius = radius;
+    this.variant = variant;
+    this.quiverPhase = (x * 0.02 + y * 0.01) % (Math.PI * 2);
+    this.collider = {
+      type: 'circle',
+      x,
+      y,
+      radius: radius * 0.72,
+      kind: 'bush',
+    };
+  }
+
+  getRenderBounds() {
+    const r = this.radius + 8;
+    return { x: this.x - r, y: this.y - r, width: r * 2, height: r * 2 };
+  }
+
+  update(dt) {
+    this.quiverPhase += dt * 3.1;
+  }
+
+  render(ctx) {
+    const r = this.radius;
+    const sway = Math.sin(this.quiverPhase) * 1.4;
+
+    ctx.save();
+    ctx.translate(this.x, this.y);
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+    ctx.beginPath();
+    ctx.ellipse(3, 5, r * 1.05, r * 0.88, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const baseColor =
+      this.variant === 'fern' ? '#1c4030' : this.variant === 'berry' ? '#1a382c' : '#183326';
+    const topColor =
+      this.variant === 'fern' ? '#295942' : this.variant === 'berry' ? '#244b3a' : '#224533';
+
+    const puffs = [
+      [-r * 0.42, -r * 0.25, r * 0.62],
+      [r * 0.42, -r * 0.18, r * 0.58],
+      [-r * 0.2, r * 0.35, r * 0.58],
+      [r * 0.3, r * 0.32, r * 0.54],
+    ];
+    ctx.fillStyle = baseColor;
+    for (const [px, py, pr] of puffs) {
+      ctx.beginPath();
+      ctx.arc(px + sway * 0.5, py, pr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = topColor;
+    ctx.beginPath();
+    ctx.arc(sway, -2, r * 0.65, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (this.variant === 'berry') {
+      ctx.fillStyle = '#c95c68';
+      for (const [bx, by] of [
+        [-5, -4],
+        [6, -1],
+        [-2, 6],
+        [4, 5],
+      ]) {
+        ctx.beginPath();
+        ctx.arc(bx + sway, by, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     ctx.restore();
@@ -66,24 +227,31 @@ export class TreeProp extends Entity {
 }
 
 /**
- * Solid boulder/rock obstacle with polygonal silhouette and circular collider.
+ * Top-down rock / boulder obstacle with slate, mossy, and cluster variants.
  */
 export class RockProp extends Entity {
   /**
    * @param {number} x
    * @param {number} y
    * @param {number} [radius=24]
+   * @param {'slate' | 'mossy' | 'cluster'} [variant='slate']
    */
-  constructor(x, y, radius = 24) {
+  constructor(x, y, radius = 24, variant = 'slate') {
     super({ x, y, width: radius * 2, height: radius * 2, zIndex: 9, tags: ['obstacle', 'rock'] });
     this.radius = radius;
+    this.variant = variant;
     this.collider = {
       type: 'circle',
       x,
       y,
-      radius: radius * 0.92,
+      radius: radius * 0.9,
       kind: 'rock',
     };
+  }
+
+  getRenderBounds() {
+    const r = this.radius + 8;
+    return { x: this.x - r, y: this.y - r, width: r * 2, height: r * 2 };
   }
 
   render(ctx) {
@@ -93,40 +261,287 @@ export class RockProp extends Entity {
 
     ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
     ctx.beginPath();
-    ctx.ellipse(3, r * 0.45, r * 1.05, r * 0.48, 0, 0, Math.PI * 2);
+    ctx.ellipse(4, 6, r * 1.06, r * 0.78, 0.2, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = '#384452';
-    ctx.strokeStyle = '#536375';
+    ctx.fillStyle = this.variant === 'mossy' ? '#36444b' : '#3a4654';
+    ctx.strokeStyle = '#556679';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(-r * 0.9, r * 0.25);
-    ctx.lineTo(-r * 0.7, -r * 0.6);
+    ctx.moveTo(-r * 0.88, r * 0.25);
+    ctx.lineTo(-r * 0.68, -r * 0.6);
     ctx.lineTo(0, -r * 0.88);
     ctx.lineTo(r * 0.78, -r * 0.45);
-    ctx.lineTo(r * 0.92, r * 0.32);
-    ctx.lineTo(r * 0.2, r * 0.65);
-    ctx.lineTo(-r * 0.55, r * 0.58);
+    ctx.lineTo(r * 0.9, r * 0.32);
+    ctx.lineTo(r * 0.2, r * 0.72);
+    ctx.lineTo(-r * 0.55, r * 0.62);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    // Specular edge
+    // Faceted highlight
     ctx.fillStyle = 'rgba(182, 206, 232, 0.14)';
     ctx.beginPath();
     ctx.moveTo(-r * 0.5, -r * 0.45);
     ctx.lineTo(0, -r * 0.75);
     ctx.lineTo(r * 0.45, -r * 0.35);
-    ctx.lineTo(-r * 0.15, -r * 0.18);
+    ctx.lineTo(-r * 0.15, -r * 0.15);
     ctx.closePath();
     ctx.fill();
+
+    if (this.variant === 'mossy') {
+      ctx.fillStyle = 'rgba(56, 108, 76, 0.72)';
+      ctx.beginPath();
+      ctx.arc(-r * 0.28, r * 0.28, r * 0.32, 0, Math.PI * 2);
+      ctx.arc(r * 0.32, -r * 0.12, r * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (this.variant === 'cluster') {
+      ctx.fillStyle = '#2f3a47';
+      ctx.beginPath();
+      ctx.arc(r * 0.62, r * 0.46, r * 0.35, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     ctx.restore();
   }
 }
 
 /**
- * Solid exterior outbuilding or reinforced wall segment with AABB collider.
+ * Animated water surface ripples & deep-water pond entity.
+ */
+export class PondEntity extends Entity {
+  /**
+   * @param {number} x Center X
+   * @param {number} y Center Y
+   * @param {number} rx Horizontal radius
+   * @param {number} ry Vertical radius
+   */
+  constructor(x, y, rx = 135, ry = 92) {
+    super({
+      x,
+      y,
+      width: rx * 2,
+      height: ry * 2,
+      zIndex: 2,
+      tags: ['water', 'pond'],
+    });
+    this.rx = rx;
+    this.ry = ry;
+    this.ripples = Array.from({ length: 4 }, (_, idx) => ({
+      ox: ((idx - 1.5) * 0.38) * rx,
+      oy: ((idx % 2 === 0 ? -1 : 1) * 0.25) * ry,
+      phase: idx * 0.28,
+    }));
+
+    // Colliders keeping the player out of deep pond water while allowing muddy bank walking
+    const innerR = Math.min(rx, ry) * 0.68;
+    const spread = Math.max(0, (rx - innerR) * 0.58);
+    this.colliders = [
+      { type: 'circle', x: x - spread, y, radius: innerR, kind: 'pond' },
+      { type: 'circle', x: x + spread, y, radius: innerR, kind: 'pond' },
+    ];
+  }
+
+  getRenderBounds() {
+    return {
+      x: this.x - this.rx - 28,
+      y: this.y - this.ry - 28,
+      width: (this.rx + 28) * 2,
+      height: (this.ry + 28) * 2,
+    };
+  }
+
+  update(dt) {
+    for (const rp of this.ripples) {
+      rp.phase = (rp.phase + dt * 0.7) % 1;
+    }
+  }
+
+  render(ctx) {
+    ctx.save();
+    ctx.translate(this.x, this.y);
+
+    // Muddy shoreline bank
+    ctx.fillStyle = '#25211b';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, this.rx + 18, this.ry + 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Shallow water rim
+    ctx.fillStyle = '#18374b';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, this.rx, this.ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Deep water core
+    ctx.fillStyle = '#0f2536';
+    ctx.beginPath();
+    ctx.ellipse(4, 3, this.rx * 0.72, this.ry * 0.68, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle raindrop water ripples
+    ctx.lineWidth = 1.2;
+    for (const rp of this.ripples) {
+      const alpha = (1 - rp.phase) * 0.35;
+      ctx.strokeStyle = `rgba(155, 210, 245, ${alpha.toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(rp.ox, rp.oy, 4 + rp.phase * 18, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Shoreline reeds
+    ctx.strokeStyle = '#355c42';
+    ctx.lineWidth = 2;
+    for (const [rxp, ryp] of [
+      [-this.rx * 0.84, -this.ry * 0.35],
+      [this.rx * 0.82, this.ry * 0.4],
+      [-this.rx * 0.35, this.ry * 0.85],
+    ]) {
+      ctx.beginPath();
+      ctx.moveTo(rxp, ryp);
+      ctx.lineTo(rxp - 4, ryp - 10);
+      ctx.moveTo(rxp + 4, ryp + 2);
+      ctx.lineTo(rxp + 7, ryp - 8);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+}
+
+/**
+ * Abandoned wilderness & ruins props (crates, rusted barrels, car wrecks, campfires).
+ */
+export class AbandonedProp extends Entity {
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {'barrel' | 'crate' | 'car_wreck' | 'campfire'} kind
+   * @param {number} [rotation=0]
+   */
+  constructor(x, y, kind = 'crate', rotation = 0) {
+    const dims =
+      kind === 'car_wreck'
+        ? { w: 108, h: 52, colR: 0 }
+        : kind === 'campfire'
+          ? { w: 40, h: 40, colR: 16 }
+          : { w: 32, h: 32, colR: 15 };
+
+    super({
+      x,
+      y,
+      width: dims.w,
+      height: dims.h,
+      zIndex: 9,
+      tags: ['obstacle', 'abandoned', kind],
+    });
+    this.kind = kind;
+    this.rotation = rotation;
+    this.emberPhase = Math.random() * Math.PI * 2;
+
+    this.collider =
+      kind === 'car_wreck'
+        ? {
+            type: 'rect',
+            x: x - dims.w / 2,
+            y: y - dims.h / 2,
+            width: dims.w,
+            height: dims.h,
+            kind: 'abandoned',
+          }
+        : {
+            type: 'circle',
+            x,
+            y,
+            radius: dims.colR,
+            kind: 'abandoned',
+          };
+  }
+
+  getRenderBounds() {
+    const pad = 70;
+    return { x: this.x - pad, y: this.y - pad, width: pad * 2, height: pad * 2 };
+  }
+
+  update(dt) {
+    if (this.kind === 'campfire') {
+      this.emberPhase += dt * 5;
+    }
+  }
+
+  render(ctx) {
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.rotate(this.rotation);
+
+    if (this.kind === 'barrel') {
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath();
+      ctx.arc(3, 4, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#6b3b2e';
+      ctx.strokeStyle = '#995c48';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#47251c';
+      ctx.beginPath();
+      ctx.arc(0, 0, 7, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (this.kind === 'crate') {
+      ctx.fillStyle = 'rgba(0,0,0,0.34)';
+      ctx.fillRect(-13, -12, 30, 30);
+      ctx.fillStyle = '#4e3c2a';
+      ctx.strokeStyle = '#73593f';
+      ctx.lineWidth = 2;
+      ctx.fillRect(-16, -16, 32, 32);
+      ctx.strokeRect(-16, -16, 32, 32);
+      ctx.beginPath();
+      ctx.moveTo(-16, -16);
+      ctx.lineTo(16, 16);
+      ctx.stroke();
+    } else if (this.kind === 'car_wreck') {
+      ctx.fillStyle = 'rgba(0,0,0,0.4)';
+      ctx.fillRect(-50, -22, 108, 52);
+      ctx.fillStyle = '#3c434a';
+      ctx.strokeStyle = '#646e78';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-54, -26, 108, 52, 8);
+      ctx.fill();
+      ctx.stroke();
+      // Broken windshield & roof
+      ctx.fillStyle = '#20262c';
+      ctx.fillRect(-26, -19, 48, 38);
+      ctx.fillStyle = '#4e392d';
+      ctx.fillRect(22, -16, 18, 32);
+    } else if (this.kind === 'campfire') {
+      ctx.fillStyle = '#24201c';
+      ctx.beginPath();
+      ctx.arc(0, 0, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#4a545e';
+      for (let i = 0; i < 7; i += 1) {
+        const a = (i / 7) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * 14, Math.sin(a) * 14, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const glow = 0.45 + Math.sin(this.emberPhase) * 0.2;
+      ctx.fillStyle = `rgba(246, 130, 62, ${glow.toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(0, 0, 7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+}
+
+/**
+ * Solid exterior outbuilding or ruined wall segment with AABB collider.
  */
 export class BuildingBlock extends Entity {
   /**
@@ -162,9 +577,13 @@ export class BuildingBlock extends Entity {
     };
   }
 
+  getRenderBounds() {
+    return { x: this.x - 10, y: this.y - 10, width: this.width + 24, height: this.height + 24 };
+  }
+
   render(ctx) {
     ctx.save();
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
     ctx.fillRect(this.x + 5, this.y + 7, this.width, this.height);
 
     ctx.fillStyle = this.fill;
@@ -174,7 +593,7 @@ export class BuildingBlock extends Entity {
     ctx.strokeRect(this.x, this.y, this.width, this.height);
 
     if (this.label) {
-      ctx.fillStyle = 'rgba(229, 237, 247, 0.62)';
+      ctx.fillStyle = 'rgba(229, 237, 247, 0.65)';
       ctx.font = '600 11px Consolas, monospace';
       ctx.textAlign = 'center';
       ctx.fillText(this.label, this.x + this.width / 2, this.y + this.height / 2 + 4);

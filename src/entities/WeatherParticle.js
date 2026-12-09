@@ -1,7 +1,7 @@
 import { Entity } from './Entity.js';
 
 /**
- * Procedural storm rain particle with wrap-around bounds.
+ * Procedural storm rain particle with camera-relative viewport wrapping for constant density across large maps.
  */
 export class WeatherParticle extends Entity {
   /**
@@ -15,21 +15,45 @@ export class WeatherParticle extends Entity {
       y: Math.random() * boundsHeight,
       width: 2,
       height: 14 + Math.random() * 14,
-      zIndex: options.zIndex ?? 5,
+      zIndex: options.zIndex ?? 25,
       tags: ['weather'],
     });
 
     this.boundsWidth = boundsWidth;
     this.boundsHeight = boundsHeight;
+    this.skipCulling = options.skipCulling ?? true;
     this.speed = 640 + Math.random() * 380;
     this.windVx = options.windVx ?? -175;
     this.alpha = 0.16 + Math.random() * 0.28;
     this.lineWidth = 1 + Math.random() * 0.8;
   }
 
-  update(dt) {
+  update(dt, context = {}) {
     this.x += this.windVx * dt;
     this.y += this.speed * dt;
+
+    const cam = context.camera;
+    if (cam) {
+      const minX = cam.x - 80;
+      const maxX = cam.x + cam.viewportWidth / cam.zoom + 160;
+      const minY = cam.y - 36;
+      const maxY = cam.y + cam.viewportHeight / cam.zoom + 36;
+
+      if (this.y > maxY) {
+        this.y = minY;
+        this.x = minX + Math.random() * (maxX - minX);
+      } else if (this.y < minY - 40) {
+        this.y = maxY;
+      }
+
+      const spanX = maxX - minX;
+      if (this.x < minX) {
+        this.x += spanX;
+      } else if (this.x > maxX) {
+        this.x -= spanX;
+      }
+      return;
+    }
 
     if (this.y > this.boundsHeight + 24) {
       this.y = -24;
