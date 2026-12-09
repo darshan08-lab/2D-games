@@ -72,6 +72,25 @@ export class StormSystem {
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }
 
+  /**
+   * Maps the current storm phase and countdown ratio to one of the 6 WeatherSystem conditions:
+   * sunny -> cloudy -> light_rain -> heavy_rain -> strong_winds -> thunderstorm.
+   */
+  getTargetWeatherCondition() {
+    if (this.phase === 'active') return 'thunderstorm';
+    if (this.phase === 'ended') return 'cloudy';
+
+    const ratio = this.preparationRatio;
+    if (ratio >= 0.82) return 'sunny';
+    if (ratio >= 0.6) return 'cloudy';
+    if (ratio >= 0.4) return 'light_rain';
+    if (ratio >= 0.18) return 'heavy_rain';
+    return 'strong_winds';
+  }
+
+  /**
+   * Remaining preparation ratio [0..1].
+   */
   get preparationRatio() {
     if (this.phase !== 'preparation') return 0;
     return Math.max(0, Math.min(1, this.remainingSeconds / this.preparationDuration));

@@ -1,6 +1,5 @@
 import { BaseScene } from './BaseScene.js';
 import { EntityManager } from '../systems/EntityManager.js';
-import { WeatherParticle } from '../entities/WeatherParticle.js';
 import { Survivor } from '../entities/Survivor.js';
 import { WildernessWorld } from '../world/WildernessWorld.js';
 import { InventorySystem } from '../systems/InventorySystem.js';
@@ -9,6 +8,7 @@ import { CraftingSystem } from '../systems/CraftingSystem.js';
 import { ConstructionSystem } from '../systems/ConstructionSystem.js';
 import { StructuralSystem } from '../systems/StructuralSystem.js';
 import { StormSystem } from '../systems/StormSystem.js';
+import { WeatherSystem } from '../systems/WeatherSystem.js';
 
 /**
  * Interactive Storm Shelter scene featuring wilderness exploration, resource gathering,
@@ -26,6 +26,8 @@ export class ShelterScene extends BaseScene {
     this.construction = null;
     this.structural = null;
     this.storm = null;
+    this.weather = null;
+    this._weatherManualMode = false;
     this.colliders = [];
     this.interactables = [];
 
@@ -97,6 +99,14 @@ export class ShelterScene extends BaseScene {
     if (params?.preparationDuration || params?.stormDuration) {
       this.storm.reset(params.preparationDuration, params.stormDuration);
     }
+    this.weather = new WeatherSystem(context.events, context.config.weather, {
+      viewportWidth: context.config.logicalWidth,
+      viewportHeight: context.config.logicalHeight,
+      mobileMode: this._isMobileViewport(context),
+    });
+    this._weatherManualMode = false;
+    this.weather.setCondition(this.storm.getTargetWeatherCondition(), true);
+
     this._stormGustTimer = 22;
     this._lightningTimer = 7;
 
@@ -107,16 +117,6 @@ export class ShelterScene extends BaseScene {
 
     this._buildInteractables(built.resourceNodes);
     this.gathering.setNodes(built.resourceNodes);
-
-    for (let i = 0; i < context.config.rainCount + 40; i += 1) {
-      const drop = new WeatherParticle(
-        context.config.logicalWidth,
-        context.config.logicalHeight,
-        { windVx: -220, zIndex: 25 }
-      );
-      drop.skipCulling = true;
-      this.entities.add(drop);
-    }
 
     const pad = playerCfg?.radius ?? 15;
     const walkBounds = {
@@ -152,6 +152,7 @@ export class ShelterScene extends BaseScene {
     this.construction = null;
     this.structural = null;
     this.storm = null;
+    this.weather = null;
     this.inventory = null;
     this.world = null;
     this.player = null;
@@ -226,6 +227,7 @@ export class ShelterScene extends BaseScene {
 
     if (input.wasKeyPressed('KeyR')) {
       this.stormFlash = 0.35;
+      this.weather?.triggerLightning(0.45);
       camera.shake(10, 0.4);
       if (this.structural && this.construction?.placedPieces.length > 0) {
         const res = this.structural.applyStormDamage(this.construction.placedPieces, 24, {
@@ -236,6 +238,21 @@ export class ShelterScene extends BaseScene {
             ? `Storm Squall collapsed ${res.collapsed.length} structure(s)!`
             : 'Storm Squall struck shelter structures!'
         );
+      }
+    }
+
+    if (input.wasKeyPressed('KeyT') && this.weather) {
+      const list = this.weather.getAvailableConditions();
+      const idx = list.indexOf(this.weather.targetCondition.id);
+      if (this._weatherManualMode && idx === list.length - 1) {
+        this._weatherManualMode = false;
+        this.weather.setCondition(this.storm.getTargetWeatherCondition());
+        this._showToast('Weather: AUTO (Storm Synced)');
+      } else {
+        this._weatherManualMode = true;
+        const nextId = list[(idx + 1) % list.length];
+        const next = this.weather.setCondition(nextId);
+        this._showToast(`Weather: ${next.label}`);
       }
     }
 
@@ -327,6 +344,7 @@ export class ShelterScene extends BaseScene {
       crafting: this.crafting,
       construction: this.construction,
       storm: this.storm,
+      weather: this.weather,
       showToast: (msg) => this._showToast(msg),
     };
 
@@ -337,21 +355,20 @@ export class ShelterScene extends BaseScene {
         this.storm.resume();
         this.storm.update(dt);
       }
+    }
 
-      if (this.storm.phase === 'active') {
-        this._lightningTimer -= dt;
-        if (this._lightningTimer <= 0) {
-          this._lightningTimer = 4.5 + Math.random() * 4.5;
-          this.stormFlash = 0.32;
-          camera.shake(6, 0.25);
-        }
+    if (this.weather) {
+      this.weather.setMobileMode(this._isMobileViewport(context));
+      if (!this._weatherManualMode && this.storm) {
+        this.weather.setCondition(this.storm.getTargetWeatherCondition());
       }
+      this.weather.update(dt, simContext);
     }
 
     if (!this.showCrafting) {
       this.entities.update(dt, simContext);
       if (this.structural && this.construction?.placedPieces.length > 0) {
-        const dps = this.storm?.environment?.stormDps ?? 0.8;
+        const dps = this.weather?.current?.stormDps ?? this.storm?.environment?.stormDps ?? 0;
         if (dps > 0) {
           this.structural.applyStormDamage(this.construction.placedPieces, dps * dt, simContext);
         }
@@ -359,7 +376,7 @@ export class ShelterScene extends BaseScene {
           this._stormGustTimer -= dt;
           if (this._stormGustTimer <= 0) {
             this._stormGustTimer = 14;
-            this.stormFlash = 0.28;
+            this.weather?.triggerLightning(0.35);
             camera.shake(7, 0.3);
             this.structural.applyStormDamage(this.construction.placedPieces, 18, simContext);
           }
@@ -421,10 +438,13 @@ export class ShelterScene extends BaseScene {
 
     ctx.restore();
 
-    if (this.storm?.environment?.skyDarkness > 0) {
-      const darkAlpha = Math.min(0.45, this.storm.environment.skyDarkness * 0.45);
-      ctx.fillStyle = `rgba(3, 7, 14, ${darkAlpha.toFixed(3)})`;
-      ctx.fillRect(0, 0, w, h);
+    if (this.weather) {
+      const playerScreenPos = this.player
+        ? context.camera.worldToScreen(this.player.x, this.player.y)
+        : null;
+      this.weather.renderClouds(ctx);
+      this.weather.renderParticles(ctx);
+      this.weather.renderAtmosphere(ctx, w, h, playerScreenPos);
     }
 
     if (this.stormFlash > 0) {
@@ -720,6 +740,13 @@ export class ShelterScene extends BaseScene {
       },
       ...resourceNodes,
     ];
+  }
+
+  _isMobileViewport(context) {
+    const cssW = context.scaler?.layout?.cssWidth ?? 1280;
+    const touchCount =
+      typeof globalThis.navigator !== 'undefined' ? (globalThis.navigator.maxTouchPoints ?? 0) : 0;
+    return Boolean(context.input?.joystick?.visible || cssW < 820 || touchCount > 0);
   }
 
   _showToast(message) {
@@ -1103,15 +1130,11 @@ export class ShelterScene extends BaseScene {
 
     ctx.fillStyle = palette.textMuted;
     ctx.font = '500 11.5px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText(
-      this.storm.phase === 'preparation'
-        ? 'until storm impact'
-        : this.storm.phase === 'active'
-          ? 'storm duration left'
-          : 'storm has passed',
-      x + 90,
-      y + 44
-    );
+    const weatherStats = this.weather?.getStats();
+    const statusLine = weatherStats
+      ? `${weatherStats.conditionLabel} • Wind ${weatherStats.windSpeed} ${weatherStats.windDirection}`
+      : (this.storm.phase === 'preparation' ? 'until storm impact' : 'storm duration left');
+    ctx.fillText(statusLine, x + 90, y + 44);
 
     // Progress bar
     const ratio =
@@ -1688,13 +1711,14 @@ export class ShelterScene extends BaseScene {
     const zoneName = this.world ? this.world.getZoneAt(this.player.x, this.player.y) : '--';
     const tool = this.inventory?.equippedTool;
     const durText = tool && Number.isFinite(tool.maxDurability) ? `${tool.durability}/${tool.maxDurability}` : 'INF';
+    const ws = this.weather?.getStats();
 
     const lines = [
       `FPS: ${loop.fps} (${loop.frameTimeMs.toFixed(1)} ms) | Ticks: ${loop.tickCount} | Zone: ${zoneName}`,
       `Logical: ${context.config.logicalWidth}x${context.config.logicalHeight} | Backing: ${layout.backingWidth}x${layout.backingHeight} | DPR: ${layout.effectiveDpr}`,
       `Player: (${Math.round(this.player.x)}, ${Math.round(this.player.y)}) | Tool: ${tool?.name ?? '--'} (${durText}) | Stamina: ${this.player.stamina.toFixed(1)}`,
       `Rendered/Total Entities: ${this.entities.lastRenderedCount}/${this.entities.count} | Colliders: ${this.colliders.length} | Built: ${this.construction?.placedPieces.length ?? 0}`,
-      `Camera: (${Math.round(camera.x)}, ${Math.round(camera.y)}) | Pointer World: (${Math.round(worldPointer.x)}, ${Math.round(worldPointer.y)})`,
+      `Weather: ${ws ? `${ws.conditionLabel} | Rain:${ws.activeRain} Leaves:${ws.activeLeaves} Batches:${ws.drawBatches} MobileOpt:${ws.mobileMode ? 'ON' : 'OFF'}` : '--'}`,
       `Build: ${this.construction?.buildMode ? `ON (${this.construction.selectedPiece.name} @ ${this.construction.rotationDeg}°)` : 'OFF'} | Crafting: ${this.showCrafting ? 'OPEN' : 'CLOSED'}`,
     ];
 

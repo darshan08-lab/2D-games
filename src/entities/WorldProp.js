@@ -59,6 +59,9 @@ export class TreeProp extends Entity {
     this.scale = scale;
     this.variant = variant;
     this.swayPhase = (x * 0.013 + y * 0.017) % (Math.PI * 2);
+    this._windLeanX = 0;
+    this._windLeanY = 0;
+    this._swayAmp = 1;
     this.collider = {
       type: 'circle',
       x,
@@ -87,14 +90,22 @@ export class TreeProp extends Entity {
   }
 
   update(dt, context = {}) {
-    const intensity = context.storm?.environment?.rainIntensity ?? 0.5;
-    this.swayPhase += dt * (1.8 + intensity * 1.9);
-    this._swayAmp = 1 + intensity * 0.9;
+    const w = context.weather;
+    const windSpeed = w ? w.current.windSpeed : 120;
+    const norm = Math.min(2.2, windSpeed / 180);
+    this.swayPhase += dt * (1.8 + norm * 2.4);
+    this._swayAmp = 0.8 + norm * 1.15;
+    if (w) {
+      this._windLeanX = (w.windVx / 420) * 5.5 * this.scale;
+      this._windLeanY = (w.windVy / 420) * 4.5 * this.scale;
+    }
   }
 
   render(ctx) {
     const s = this.scale;
-    const sway = Math.sin(this.swayPhase) * 2.6 * s * (this._swayAmp ?? 1);
+    const sway = Math.sin(this.swayPhase) * 2.5 * s * (this._swayAmp ?? 1);
+    const leanX = (this._windLeanX ?? 0) + sway;
+    const leanY = (this._windLeanY ?? 0) + Math.cos(this.swayPhase * 0.8) * 1.2 * s;
     const shakeX = this.hitShakeTimer > 0 ? Math.sin(this.hitShakeTimer * 55) * 3 : 0;
 
     ctx.save();
@@ -141,19 +152,19 @@ export class TreeProp extends Entity {
     ctx.fill();
 
     if (this.variant === 'oak') {
-      this._renderOakCanopy(ctx, s, sway);
+      this._renderOakCanopy(ctx, s, leanX, leanY);
     } else {
-      this._renderPineCanopy(ctx, s, sway);
+      this._renderPineCanopy(ctx, s, leanX, leanY);
     }
 
     ctx.restore();
   }
 
-  _renderPineCanopy(ctx, s, sway) {
+  _renderPineCanopy(ctx, s, swayX, swayY = 0) {
     const rings = [
-      { r: 34 * s, color: '#112722', ox: sway * 0.35, oy: 0 },
-      { r: 26 * s, color: '#17362e', ox: sway * 0.65, oy: -2 * s },
-      { r: 17 * s, color: '#214a3e', ox: sway, oy: -4 * s },
+      { r: 34 * s, color: '#112722', ox: swayX * 0.35, oy: swayY * 0.35 },
+      { r: 26 * s, color: '#17362e', ox: swayX * 0.65, oy: -2 * s + swayY * 0.65 },
+      { r: 17 * s, color: '#214a3e', ox: swayX, oy: -4 * s + swayY },
     ];
     for (const ring of rings) {
       ctx.fillStyle = ring.color;
@@ -171,7 +182,7 @@ export class TreeProp extends Entity {
     }
   }
 
-  _renderOakCanopy(ctx, s, sway) {
+  _renderOakCanopy(ctx, s, swayX, swayY = 0) {
     const lobes = [
       [-14 * s, -8 * s, 20 * s, '#173124'],
       [14 * s, -6 * s, 19 * s, '#1a3829'],
@@ -182,7 +193,7 @@ export class TreeProp extends Entity {
     for (const [lx, ly, lr, color] of lobes) {
       ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.arc(lx + sway * 0.55, ly + sway * 0.2, lr, 0, Math.PI * 2);
+      ctx.arc(lx + swayX * 0.55, ly + swayY * 0.55, lr, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -268,9 +279,10 @@ export class BushProp extends Entity {
   }
 
   update(dt, context = {}) {
-    const intensity = context.storm?.environment?.rainIntensity ?? 0.5;
-    this.quiverPhase += dt * (2.6 + intensity * 2.8);
-    this._swayAmp = 1 + intensity * 0.8;
+    const windSpeed = context.weather ? context.weather.current.windSpeed : 120;
+    const norm = Math.min(2.2, windSpeed / 180);
+    this.quiverPhase += dt * (2.6 + norm * 2.8);
+    this._swayAmp = 0.85 + norm * 0.9;
   }
 
   render(ctx) {

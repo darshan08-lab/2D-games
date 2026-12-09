@@ -17,6 +17,7 @@ import { CraftingSystem } from '../src/systems/CraftingSystem.js';
 import { ConstructionSystem } from '../src/systems/ConstructionSystem.js';
 import { StructuralSystem } from '../src/systems/StructuralSystem.js';
 import { StormSystem } from '../src/systems/StormSystem.js';
+import { WeatherSystem } from '../src/systems/WeatherSystem.js';
 import { Game } from '../src/core/Game.js';
 import { Entity } from '../src/entities/Entity.js';
 import { Survivor } from '../src/entities/Survivor.js';
@@ -1356,15 +1357,143 @@ test('ShelterScene runs full preparation-to-storm transition and handles pause/r
   assert.equal(game.loop.isPaused, false);
 
   // Advance 3.5s in 50ms steps -> countdown hits 0 and automatically activates storm
-  const initialRainSpeed = scene.entities.queryByTag('weather')[0].speed;
+  const initialRainIntensity = scene.weather.current.rainIntensity;
   for (let i = 0; i < 80; i += 1) {
     nowMs += 50;
     game.loop.step(nowMs);
   }
 
   assert.equal(scene.storm.phase, 'active');
-  assert.ok(scene.entities.queryByTag('weather')[0].speed > initialRainSpeed);
+  assert.equal(scene.weather.targetCondition.id, 'thunderstorm');
+  assert.ok(scene.weather.current.rainIntensity > initialRainIntensity);
   assert.ok(roof.health < roof.maxHealth);
+
+  game.destroy();
+});
+
+test('WeatherSystem supports all 6 conditions, smooth transitions, shifting wind, tree sway, and mobile batching', () => {
+  const events = new EventBus();
+  const weather = new WeatherSystem(events);
+  const ctx = createMockCanvasContext();
+  const tree = new TreeProp(500, 500, 1, 'pine');
+
+  const expectedConditions = [
+    'sunny',
+    'cloudy',
+    'light_rain',
+    'heavy_rain',
+    'strong_winds',
+    'thunderstorm',
+  ];
+  assert.deepEqual(weather.getAvailableConditions(), expectedConditions);
+
+  // Sunny -> Heavy Rain transitions smoothly (not instant snap)
+  weather.setCondition('sunny', true);
+  assert.equal(weather.activeRainCount, 0);
+  assert.ok(weather.current.sunWarmth > 0.1);
+
+  weather.setCondition('heavy_rain', false);
+  weather.update(0.1);
+  assert.ok(weather.current.rainIntensity > 0 && weather.current.rainIntensity < 0.95);
+
+  // Verify each of the 6 conditions produces expected environmental behavior
+  for (const id of expectedConditions) {
+    weather.setCondition(id, true);
+    weather.update(0.2);
+    weather.renderClouds(ctx);
+    weather.renderParticles(ctx);
+    weather.renderAtmosphere(ctx, 1280, 720, { x: 640, y: 360 });
+    assert.equal(weather.getStats().conditionId, id);
+  }
+
+  // Strong winds: changing wind direction, flying leaves, and stronger tree movement
+  weather.setCondition('sunny', true);
+  tree.update(0.1, { weather });
+  const sunnyAmp = tree._swayAmp;
+
+  weather.setCondition('strong_winds', true);
+  const angleStart = weather.windAngle;
+  for (let i = 0; i < 20; i += 1) {
+    weather.update(0.2);
+    tree.update(0.2, { weather });
+  }
+  assert.notEqual(weather.windAngle, angleStart);
+  assert.ok(weather.activeLeafCount >= 20);
+  assert.ok(tree._swayAmp > sunnyAmp * 1.8);
+
+  // Thunderstorm: lightning flashes, reduced visibility fog, and batched mobile optimization
+  weather.setCondition('thunderstorm', true);
+  for (let i = 0; i < 40; i += 1) {
+    weather.update(0.2);
+  }
+  assert.ok(weather.current.fogAlpha >= 0.45);
+
+  const desktopRain = weather.activeRainCount;
+  const desktopLeaves = weather.activeLeafCount;
+  weather.renderParticles(ctx);
+  assert.ok(weather.getStats().drawBatches <= 3);
+
+  weather.setMobileMode(true);
+  assert.ok(weather.activeRainCount <= 75 && weather.activeRainCount < desktopRain);
+  assert.ok(weather.activeLeafCount <= 16 && weather.activeLeafCount < desktopLeaves);
+});
+
+test('ShelterScene KeyT cycles all 6 weather conditions and returns to auto-sync', () => {
+  const ctx = createMockCanvasContext();
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    focus: () => {},
+  };
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.start();
+  game.scenes.switchTo('shelter');
+  const scene = game.scenes.currentScene;
+
+  const seen = [scene.weather.targetCondition.id];
+  for (let i = 0; i < 5; i += 1) {
+    game.input.pressKey('KeyT');
+    nowMs += 20;
+    game.loop.step(nowMs);
+    game.input.releaseKey('KeyT');
+    seen.push(scene.weather.targetCondition.id);
+  }
+  assert.deepEqual(seen, [
+    'sunny',
+    'cloudy',
+    'light_rain',
+    'heavy_rain',
+    'strong_winds',
+    'thunderstorm',
+  ]);
+
+  // One more KeyT returns to AUTO (Storm Synced)
+  game.input.pressKey('KeyT');
+  nowMs += 20;
+  game.loop.step(nowMs);
+  game.input.releaseKey('KeyT');
+  assert.equal(scene._weatherManualMode, false);
 
   game.destroy();
 });
