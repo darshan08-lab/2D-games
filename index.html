@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="description" content="Storm Shelter — 2D HTML5 Canvas survival and shelter management game." />
+  <title>Storm Shelter</title>
+  <link rel="stylesheet" href="./styles/main.css" />
+</head>
+<body>
+  <main id="app" class="game-shell" aria-label="Storm Shelter Game Viewport">
+    <div id="game-container" class="game-container">
+      <canvas id="game-canvas" width="1280" height="720" tabindex="0">
+        Your browser does not support HTML5 Canvas.
+      </canvas>
+    </div>
+    <noscript>
+      <div class="noscript-banner">
+        JavaScript is required to run Storm Shelter. Please enable JavaScript and reload.
+      </div>
+    </noscript>
+  </main>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

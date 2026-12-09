@@ -1,0 +1,11 @@
+{
+  "name": "storm-shelter",
+  "version": "0.1.0",
+  "description": "Storm Shelter - 2D HTML5 Canvas game (Phase 1 Foundation)",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "start": "npx --yes serve ."
+  },
+  "private": true
+}
