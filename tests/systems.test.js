@@ -1762,3 +1762,126 @@ test('Easy, Normal, and Hard difficulties scale prep time, resources, and storm 
 
   game.destroy();
 });
+
+test('All UI screens (Main Menu, Settings, HUD, Inventory, Pause, Victory, Game Over) connect and respond properly', () => {
+  const ctx = createMockCanvasContext();
+  const pointerListeners = {};
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: (ev, fn) => { pointerListeners[ev] = fn; },
+    removeEventListener: () => {},
+    focus: () => {},
+  };
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  const clickAt = (x, y) => {
+    pointerListeners.pointermove?.({ clientX: x, clientY: y, pointerType: 'mouse', pointerId: 1 });
+    pointerListeners.pointerdown?.({ clientX: x, clientY: y, pointerType: 'mouse', pointerId: 1, button: 0 });
+    nowMs += 16;
+    game.loop.step(nowMs);
+    pointerListeners.pointerup?.({ clientX: x, clientY: y, pointerType: 'mouse', pointerId: 1, button: 0 });
+  };
+
+  game.start();
+  nowMs += 16;
+  game.loop.step(nowMs);
+
+  // 1. TitleScene -> Open Settings modal, toggle particle quality & camera shake, close Settings
+  const title = game.scenes.currentScene;
+  clickAt(title.settingsButtonRect.x + 10, title.settingsButtonRect.y + 10);
+  assert.equal(title.settingsModal.isOpen, true);
+
+  const qualityRow = title.settingsModal.rowRects.find((r) => r.key === 'particleQuality');
+  const shakeRow = title.settingsModal.rowRects.find((r) => r.key === 'cameraShake');
+  clickAt(qualityRow.rect.x + 10, qualityRow.rect.y + 10);
+  clickAt(shakeRow.rect.x + 10, shakeRow.rect.y + 10);
+  assert.equal(game.settings.get('particleQuality'), 'mobile');
+  assert.equal(game.settings.get('cameraShake'), false);
+  assert.equal(game.camera.shakeEnabled, false);
+
+  clickAt(title.settingsModal.closeRect.x + 10, title.settingsModal.closeRect.y + 10);
+  assert.equal(title.settingsModal.isOpen, false);
+
+  // 2. Click Easy difficulty card and click ENTER SHELTER
+  const easyCard = title.diffRects.find((d) => d.id === 'easy');
+  clickAt(easyCard.x + 10, easyCard.y + 10);
+  assert.equal(title.selectedDifficulty, 'easy');
+
+  clickAt(title.buttonRect.x + 10, title.buttonRect.y + 10);
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'shelter');
+
+  const scene = game.scenes.currentScene;
+  assert.equal(scene.difficulty.id, 'easy');
+  assert.equal(scene.weather.mobileMode, true);
+
+  // 3. Open Inventory via BAG [I] button, eat berries, equip Pickaxe, and close
+  clickAt(scene._topBarRects.bag.x + 10, scene._topBarRects.bag.y + 10);
+  assert.equal(scene.showInventory, true);
+
+  scene.survival.hunger = 50;
+  clickAt(scene._inventoryHitboxes.eatRect.x + 10, scene._inventoryHitboxes.eatRect.y + 10);
+  assert.ok(scene.survival.hunger > 70);
+
+  const pickRect = scene._inventoryHitboxes.toolRects[2];
+  clickAt(pickRect.x + 10, pickRect.y + 10);
+  assert.equal(scene.inventory.equippedTool.id, 'pickaxe');
+
+  clickAt(scene._inventoryHitboxes.closeRect.x + 10, scene._inventoryHitboxes.closeRect.y + 10);
+  assert.equal(scene.showInventory, false);
+
+  // 4. Open Pause Menu via PAUSE [P] button, open Settings, then RESUME
+  clickAt(scene._topBarRects.pause.x + 10, scene._topBarRects.pause.y + 10);
+  assert.equal(game.loop.isPaused, true);
+
+  clickAt(scene._pauseHitboxes.settings.x + 10, scene._pauseHitboxes.settings.y + 10);
+  assert.equal(scene.settingsModal.isOpen, true);
+  clickAt(scene.settingsModal.closeRect.x + 10, scene.settingsModal.closeRect.y + 10);
+  assert.equal(scene.settingsModal.isOpen, false);
+
+  clickAt(scene._pauseHitboxes.resume.x + 10, scene._pauseHitboxes.resume.y + 10);
+  assert.equal(game.loop.isPaused, false);
+
+  // 5. Trigger Victory screen -> click CONTINUE FREEPLAY -> starts fresh storm cycle
+  scene.storm.phase = 'ended';
+  nowMs += 16;
+  game.loop.step(nowMs);
+  assert.ok(scene._endHitboxes.primary);
+  clickAt(scene._endHitboxes.primary.x + 10, scene._endHitboxes.primary.y + 10);
+  assert.equal(scene.storm.phase, 'preparation');
+
+  // 6. Trigger Game Over screen -> click MAIN MENU -> transitions back to TitleScene
+  scene.survival.applyDamage(200, 'Test Collapse', { player: scene.player });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  clickAt(scene._endHitboxes.secondary.x + 10, scene._endHitboxes.secondary.y + 10);
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'title');
+
+  game.destroy();
+});

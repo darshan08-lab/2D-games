@@ -11,6 +11,7 @@ import { StormSystem } from '../systems/StormSystem.js';
 import { WeatherSystem } from '../systems/WeatherSystem.js';
 import { StormPhysicsSystem } from '../systems/StormPhysicsSystem.js';
 import { SurvivalSystem } from '../systems/SurvivalSystem.js';
+import { SettingsModal } from '../ui/SettingsModal.js';
 
 /**
  * Interactive Storm Shelter scene featuring wilderness exploration, resource gathering,
@@ -38,6 +39,10 @@ export class ShelterScene extends BaseScene {
 
     this.showDebug = false;
     this.showCrafting = false;
+    this.showInventory = false;
+    this.settingsModal = new SettingsModal();
+    this._victoryDismissed = false;
+    this._uiTime = 0;
     this.stormFlash = 0;
     this.generatorPhase = 0;
     this.generatorOverdrive = false;
@@ -58,6 +63,10 @@ export class ShelterScene extends BaseScene {
     this._buildToggleRect = null;
     this._repairButtonRect = null;
     this._survivalActionRects = { eat: null, drink: null, rest: null };
+    this._topBarRects = { bag: null, pause: null };
+    this._inventoryHitboxes = { closeRect: null, eatRect: null, drinkRect: null, toolRects: [] };
+    this._pauseHitboxes = { resume: null, settings: null, restart: null, menu: null };
+    this._endHitboxes = { primary: null, secondary: null, tertiary: null };
     this._stormGustTimer = 22;
     this._lightningTimer = 7;
     this._buildUiHitboxes = {
@@ -80,6 +89,10 @@ export class ShelterScene extends BaseScene {
     this.interactables = [];
     this.showDebug = false;
     this.showCrafting = false;
+    this.showInventory = false;
+    this.settingsModal = new SettingsModal();
+    this._victoryDismissed = false;
+    this._uiTime = 0;
     this.stormFlash = 0;
     this.toastText = '';
     this.toastTimer = 0;
@@ -164,11 +177,13 @@ export class ShelterScene extends BaseScene {
       )
     );
 
+    this._applySettings(context);
     context.camera.centerOn(this.player.x, this.player.y);
     this.construction.aimInFrontOfPlayer(this.player);
   }
 
   onExit(context) {
+    this.settingsModal.close();
     this.entities.clear();
     this.colliders = [];
     this.interactables = [];
@@ -191,29 +206,105 @@ export class ShelterScene extends BaseScene {
   }
 
   /**
-   * Handles resume & title return keys while the game loop is paused.
+   * Handles Pause Menu & Settings Modal input while the simulation loop is paused.
    * @param {object} context
    */
   onPausedUpdate(context) {
     const { input, loop, scenes } = context;
+
+    if (this.settingsModal.isOpen) {
+      if (input.wasKeyPressed('Escape')) {
+        this.settingsModal.close();
+        return;
+      }
+      if (input.pointer.wasPressed) {
+        this.settingsModal.handleClick(input.pointer.x, input.pointer.y, context.settings);
+        this._applySettings(context);
+      }
+      return;
+    }
+
     if (input.wasKeyPressed('KeyP') || input.wasKeyPressed('Escape')) {
       loop.resume();
       this.storm?.resume();
-    } else if (input.wasKeyPressed('KeyM')) {
+      return;
+    }
+
+    if (input.wasKeyPressed('KeyM')) {
       loop.resume();
       this.storm?.resume();
-      scenes.switchTo('title', null, 0.4);
+      scenes.switchTo('title', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.4);
+      return;
+    }
+
+    if (input.pointer.wasPressed) {
+      const lx = input.pointer.x;
+      const ly = input.pointer.y;
+      if (this._hitRect(lx, ly, this._pauseHitboxes.resume)) {
+        loop.resume();
+        this.storm?.resume();
+      } else if (this._hitRect(lx, ly, this._pauseHitboxes.settings)) {
+        this.settingsModal.open();
+      } else if (this._hitRect(lx, ly, this._pauseHitboxes.restart)) {
+        loop.resume();
+        this.storm?.resume();
+        scenes.switchTo('shelter', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.35);
+      } else if (this._hitRect(lx, ly, this._pauseHitboxes.menu)) {
+        loop.resume();
+        this.storm?.resume();
+        scenes.switchTo('title', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.4);
+      }
     }
   }
 
   update(dt, context) {
     const { input, loop, camera, scenes } = context;
+    this._uiTime += dt;
+    this._applySettings(context);
 
+    // Game Over screen handling
     if (this.survival && !this.survival.isAlive) {
       if (input.wasKeyPressed('Enter') || input.wasKeyPressed('Space')) {
         scenes.switchTo('shelter', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.35);
       } else if (input.wasKeyPressed('KeyM')) {
         scenes.switchTo('title', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.4);
+      } else if (input.pointer.wasPressed) {
+        if (this._hitRect(input.pointer.x, input.pointer.y, this._endHitboxes.primary)) {
+          scenes.switchTo('shelter', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.35);
+        } else if (this._hitRect(input.pointer.x, input.pointer.y, this._endHitboxes.secondary)) {
+          scenes.switchTo('title', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.4);
+        }
+      }
+      return;
+    }
+
+    // Victory screen handling when storm ends cleanly
+    if (this.storm?.phase === 'ended' && !this._victoryDismissed) {
+      if (input.wasKeyPressed('Enter') || input.wasKeyPressed('Space')) {
+        scenes.switchTo('shelter', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.35);
+        return;
+      }
+      if (input.wasKeyPressed('KeyM')) {
+        scenes.switchTo('title', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.4);
+        return;
+      }
+      if (input.pointer.wasPressed) {
+        const lx = input.pointer.x;
+        const ly = input.pointer.y;
+        if (this._hitRect(lx, ly, this._endHitboxes.primary)) {
+          this._victoryDismissed = true;
+          this.storm.reset(this.difficulty.preparationDuration, this.difficulty.stormDuration);
+          this._showToast('Freeplay: Next storm cycle started!');
+          return;
+        }
+        if (this._hitRect(lx, ly, this._endHitboxes.secondary)) {
+          scenes.switchTo('shelter', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.35);
+          return;
+        }
+        if (this._hitRect(lx, ly, this._endHitboxes.tertiary)) {
+          scenes.switchTo('title', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.4);
+          return;
+        }
       }
       return;
     }
@@ -222,10 +313,19 @@ export class ShelterScene extends BaseScene {
       this.showDebug = !this.showDebug;
     }
 
+    if (input.wasKeyPressed('KeyI')) {
+      this.showInventory = !this.showInventory;
+      if (this.showInventory) {
+        this.showCrafting = false;
+        this.construction?.toggleBuildMode(false);
+      }
+    }
+
     if (input.wasKeyPressed('KeyC')) {
       this.showCrafting = !this.showCrafting;
-      if (this.showCrafting && this.construction?.buildMode) {
-        this.construction.toggleBuildMode(false);
+      if (this.showCrafting) {
+        this.showInventory = false;
+        this.construction?.toggleBuildMode(false);
       }
     }
 
@@ -233,6 +333,7 @@ export class ShelterScene extends BaseScene {
       const active = this.construction.toggleBuildMode();
       if (active) {
         this.showCrafting = false;
+        this.showInventory = false;
         this.construction.aimInFrontOfPlayer(this.player);
         this._showToast('Build Mode: ON');
       } else {
@@ -242,11 +343,14 @@ export class ShelterScene extends BaseScene {
 
     if (input.wasKeyPressed('KeyV')) {
       const visible = input.joystick.toggle();
+      context.settings?.set('touchControls', visible ? 'on' : 'off');
       this._showToast(visible ? 'Virtual Joystick: ON' : 'Virtual Joystick: OFF');
     }
 
     if (input.wasKeyPressed('KeyP') || input.wasKeyPressed('Escape')) {
-      if (this.showCrafting && input.wasKeyPressed('Escape')) {
+      if (this.showInventory && input.wasKeyPressed('Escape')) {
+        this.showInventory = false;
+      } else if (this.showCrafting && input.wasKeyPressed('Escape')) {
         this.showCrafting = false;
       } else if (this.construction?.buildMode && input.wasKeyPressed('Escape')) {
         this.construction.toggleBuildMode(false);
@@ -438,14 +542,17 @@ export class ShelterScene extends BaseScene {
     }
 
     if (this.weather) {
-      this.weather.setMobileMode(this._isMobileViewport(context));
+      const quality = context.settings?.get('particleQuality');
+      const useMobile = quality === 'mobile' || this._isMobileViewport(context);
+      this.weather.setMobileMode(useMobile);
       if (!this._weatherManualMode && this.storm) {
         this.weather.setCondition(this.storm.getTargetWeatherCondition());
       }
       this.weather.update(dt, simContext);
     }
 
-    if (!this.showCrafting) {
+    const modalOpen = this.showCrafting || this.showInventory;
+    if (!modalOpen) {
       this.entities.update(dt, simContext);
       this.survival?.update(dt, { ...simContext, player: this.player });
       if (this.stormPhysics) {
@@ -535,7 +642,7 @@ export class ShelterScene extends BaseScene {
       ctx.fillRect(0, 0, w, h);
     }
 
-    // Screen-space HUD, storm countdown, hotbar / build bar, minimap & crafting panel
+    // Screen-space HUD, storm countdown, hotbar / build bar, minimap & modals
     this._renderHud(ctx, w, h, palette, context);
     this._renderStormCountdownHud(ctx, w, palette);
     this._renderWeatherWarning(ctx, w, palette);
@@ -544,27 +651,45 @@ export class ShelterScene extends BaseScene {
     } else {
       this._renderToolHotbar(ctx, w, h, palette);
     }
-    this._renderMinimap(ctx, w, palette, context);
+    this._renderTopRightPanel(ctx, w, palette, context);
+
+    if (this.showInventory) {
+      this._renderInventoryModal(ctx, w, h, palette, context);
+    }
 
     if (this.showCrafting) {
       this._renderCraftingPanel(ctx, w, h, palette, context);
     }
 
-    context.input.joystick.render(ctx, {
-      canInteract: Boolean(this.player?.nearestInteractable),
-      isExhausted: Boolean(this.player?.isExhausted),
-    });
+    const anyModalOpen =
+      this.showCrafting ||
+      this.showInventory ||
+      context.loop.isPaused ||
+      (this.survival && !this.survival.isAlive) ||
+      (this.storm?.phase === 'ended' && !this._victoryDismissed);
+
+    if (!anyModalOpen) {
+      context.input.joystick.render(ctx, {
+        canInteract: Boolean(this.player?.nearestInteractable),
+        isExhausted: Boolean(this.player?.isExhausted),
+      });
+    }
 
     if (this.showDebug) {
       this._renderDebugOverlay(ctx, context);
     }
 
     if (context.loop.isPaused) {
-      this._renderPauseOverlay(ctx, w, h, palette);
+      this._renderPauseOverlay(ctx, w, h, palette, context);
+      if (this.settingsModal.isOpen) {
+        this.settingsModal.render(ctx, w, h, palette, context.settings, context.input.pointer);
+      }
     }
 
     if (this.survival && !this.survival.isAlive) {
-      this._renderGameOverOverlay(ctx, w, h, palette);
+      this._renderGameOverOverlay(ctx, w, h, palette, context);
+    } else if (this.storm?.phase === 'ended' && !this._victoryDismissed) {
+      this._renderVictoryOverlay(ctx, w, h, palette, context);
     }
   }
 
@@ -635,7 +760,21 @@ export class ShelterScene extends BaseScene {
   }
 
   _handlePointerClick(lx, ly, context) {
-    // 1. Check Survival Quick Action, Repair, Craft & Build toggle buttons
+    // 1. Check Top-Right HUD Pills (BAG [I], PAUSE [P]), Survival Quick Actions, Repair, Craft & Build
+    if (this._hitRect(lx, ly, this._topBarRects.pause)) {
+      context.loop.pause();
+      this.storm?.pause();
+      return;
+    }
+    if (this._hitRect(lx, ly, this._topBarRects.bag)) {
+      this.showInventory = !this.showInventory;
+      if (this.showInventory) {
+        this.showCrafting = false;
+        this.construction?.toggleBuildMode(false);
+      }
+      return;
+    }
+
     if (this._hitRect(lx, ly, this._survivalActionRects.eat) && this.survival) {
       const res = this.survival.eatFood(this.player, { gathering: this.gathering });
       this._showToast(res.message);
@@ -677,7 +816,36 @@ export class ShelterScene extends BaseScene {
       return;
     }
 
-    // 2. If Crafting panel is open, handle clicks inside it
+    // 2. If Inventory modal is open, handle clicks inside it
+    if (this.showInventory && this.inventory) {
+      if (this._hitRect(lx, ly, this._inventoryHitboxes.closeRect)) {
+        this.showInventory = false;
+        return;
+      }
+      if (this._hitRect(lx, ly, this._inventoryHitboxes.eatRect) && this.survival) {
+        const res = this.survival.eatFood(this.player, { gathering: this.gathering });
+        this._showToast(res.message);
+        return;
+      }
+      if (this._hitRect(lx, ly, this._inventoryHitboxes.drinkRect) && this.survival) {
+        const res = this.survival.drinkWater(this.player, { gathering: this.gathering });
+        this._showToast(res.message);
+        return;
+      }
+      for (let i = 0; i < this._inventoryHitboxes.toolRects.length; i += 1) {
+        if (this._hitRect(lx, ly, this._inventoryHitboxes.toolRects[i])) {
+          const tool = this.inventory.tools[i];
+          if (tool?.unlocked) {
+            this.inventory.equipTool(i);
+            this._showToast(`Equipped: ${tool.name}`);
+          }
+          return;
+        }
+      }
+      return;
+    }
+
+    // 3. If Crafting panel is open, handle clicks inside it
     if (this.showCrafting && this.crafting) {
       if (this._hitRect(lx, ly, this._craftingHitboxes.closeRect)) {
         this.showCrafting = false;
@@ -843,6 +1011,20 @@ export class ShelterScene extends BaseScene {
       },
       ...resourceNodes,
     ];
+  }
+
+  _applySettings(context) {
+    const settings = context.settings;
+    if (!settings) return;
+    const touchMode = settings.get('touchControls');
+    if (touchMode === 'on') {
+      context.input?.joystick?.setVisible(true);
+    } else if (touchMode === 'off') {
+      context.input?.joystick?.setVisible(false);
+    }
+    if (context.camera) {
+      context.camera.shakeEnabled = Boolean(settings.get('cameraShake'));
+    }
   }
 
   _isMobileViewport(context) {
@@ -1201,21 +1383,23 @@ export class ShelterScene extends BaseScene {
       ctx.globalAlpha = 1;
     }
 
-    // Bottom controls bar
-    ctx.fillStyle = 'rgba(10, 16, 26, 0.74)';
-    ctx.beginPath();
-    ctx.roundRect(18, h - 46, w - 36, 30, 6);
-    ctx.fill();
+    // Bottom controls bar (respects showControlsHint setting)
+    if (context.settings?.get('showControlsHint') !== false) {
+      ctx.fillStyle = 'rgba(10, 16, 26, 0.74)';
+      ctx.beginPath();
+      ctx.roundRect(18, h - 46, w - 36, 30, 6);
+      ctx.fill();
 
-    ctx.fillStyle = palette.textMuted;
-    ctx.font = '400 12.5px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText(
-      this.construction?.buildMode
-        ? 'Build: 1-5 Piece   |   Q / R-Click: Rotate   |   Click / Space: Place   |   F: Repair   |   R: Storm Gust   |   B: Exit'
-        : 'Move: WASD   |   Gather: E   |   Craft: C   |   Build: B   |   Repair: F   |   Storm Gust: R   |   Debug: F3',
-      32,
-      h - 26
-    );
+      ctx.fillStyle = palette.textMuted;
+      ctx.font = '400 12px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(
+        this.construction?.buildMode
+          ? 'Build: 1-5 Piece   |   Q / R-Click: Rotate   |   Click / Space: Place   |   F: Repair   |   B: Exit'
+          : 'WASD: Move   |   E: Gather/Interact   |   C: Craft   |   B: Build   |   I: Bag   |   H/J/K: Eat/Drink/Rest   |   P: Pause',
+        32,
+        h - 26
+      );
+    }
 
     ctx.restore();
   }
@@ -1744,67 +1928,95 @@ export class ShelterScene extends BaseScene {
     }
   }
 
-  _renderMinimap(ctx, w, palette, context) {
+  _renderTopRightPanel(ctx, w, palette, context) {
     if (!this.world || !this.player) return;
 
     const mapW = 176;
-    const mapH = 121;
+    const mapH = 114;
     const mx = w - mapW - 18;
-    const my = 18;
-    const sx = mapW / this.world.width;
-    const sy = mapH / this.world.height;
+    const pointer = context.input?.pointer;
 
     ctx.save();
-    ctx.fillStyle = 'rgba(8, 14, 22, 0.84)';
-    ctx.strokeStyle = 'rgba(110, 198, 255, 0.32)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.roundRect(mx, my, mapW, mapH, 8);
-    ctx.fill();
-    ctx.stroke();
 
-    ctx.fillStyle = 'rgba(42, 114, 156, 0.72)';
-    for (const p of this.world.ponds) {
-      ctx.beginPath();
-      ctx.ellipse(mx + p.x * sx, my + p.y * sy, p.rx * sx, p.ry * sy, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    // Quick-access BAG [I] and PAUSE [P] buttons at top-right (desktop & mobile friendly)
+    const bagRect = { x: mx, y: 18, w: 84, h: 28 };
+    const pauseRect = { x: mx + 92, y: 18, w: 84, h: 28 };
+    this._topBarRects = { bag: bagRect, pause: pauseRect };
 
-    const buildings = [
-      { rect: this.world.shelterBounds, color: '#4f7396' },
-      { rect: this.world.rangerCabinBounds, color: '#705540' },
-      { rect: this.world.fuelGarageBounds, color: '#586e85' },
-      { rect: this.world.relayRuinsBounds, color: '#4d6175' },
-    ];
-    for (const b of buildings) {
-      ctx.fillStyle = b.color;
-      ctx.fillRect(
-        mx + b.rect.x * sx,
-        my + b.rect.y * sy,
-        Math.max(3, b.rect.width * sx),
-        Math.max(3, b.rect.height * sy)
-      );
-    }
-
-    const cam = context.camera;
-    ctx.strokeStyle = 'rgba(234, 242, 251, 0.36)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(
-      mx + cam.x * sx,
-      my + cam.y * sy,
-      (cam.viewportWidth / cam.zoom) * sx,
-      (cam.viewportHeight / cam.zoom) * sy
+    this._renderMiniActionPill(
+      ctx,
+      bagRect,
+      'BAG [I]',
+      palette.accentCyan,
+      this.showInventory || (pointer?.inside && this._hitRect(pointer.x, pointer.y, bagRect))
+    );
+    this._renderMiniActionPill(
+      ctx,
+      pauseRect,
+      'PAUSE [P]',
+      palette.warmLantern,
+      context.loop.isPaused || (pointer?.inside && this._hitRect(pointer.x, pointer.y, pauseRect))
     );
 
-    ctx.fillStyle = palette.warmLantern;
-    ctx.beginPath();
-    ctx.arc(mx + this.player.x * sx, my + this.player.y * sy, 3.2, 0, Math.PI * 2);
-    ctx.fill();
+    let nextY = 54;
+    if (context.settings?.get('showMinimap') !== false) {
+      const my = nextY;
+      const sx = mapW / this.world.width;
+      const sy = mapH / this.world.height;
 
-    // Shelter structural integrity badge & quick Repair button under minimap
+      ctx.fillStyle = 'rgba(8, 14, 22, 0.86)';
+      ctx.strokeStyle = 'rgba(110, 198, 255, 0.32)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(mx, my, mapW, mapH, 8);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(42, 114, 156, 0.72)';
+      for (const p of this.world.ponds) {
+        ctx.beginPath();
+        ctx.ellipse(mx + p.x * sx, my + p.y * sy, p.rx * sx, p.ry * sy, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const buildings = [
+        { rect: this.world.shelterBounds, color: '#4f7396' },
+        { rect: this.world.rangerCabinBounds, color: '#705540' },
+        { rect: this.world.fuelGarageBounds, color: '#586e85' },
+        { rect: this.world.relayRuinsBounds, color: '#4d6175' },
+      ];
+      for (const b of buildings) {
+        ctx.fillStyle = b.color;
+        ctx.fillRect(
+          mx + b.rect.x * sx,
+          my + b.rect.y * sy,
+          Math.max(3, b.rect.width * sx),
+          Math.max(3, b.rect.height * sy)
+        );
+      }
+
+      const cam = context.camera;
+      ctx.strokeStyle = 'rgba(234, 242, 251, 0.36)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(
+        mx + cam.x * sx,
+        my + cam.y * sy,
+        (cam.viewportWidth / cam.zoom) * sx,
+        (cam.viewportHeight / cam.zoom) * sy
+      );
+
+      ctx.fillStyle = palette.warmLantern;
+      ctx.beginPath();
+      ctx.arc(mx + this.player.x * sx, my + this.player.y * sy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      nextY += mapH + 10;
+    }
+
+    // Shelter structural integrity badge & quick Repair button
     if (this.structural && this.construction?.placedPieces.length > 0) {
       const summary = this.structural.getSummary(this.construction.placedPieces);
-      const syCard = my + mapH + 10;
+      const syCard = nextY;
 
       ctx.fillStyle = 'rgba(8, 14, 22, 0.86)';
       ctx.strokeStyle =
@@ -1860,6 +2072,149 @@ export class ShelterScene extends BaseScene {
     ctx.restore();
   }
 
+  _renderInventoryModal(ctx, w, h, palette, context) {
+    if (!this.inventory) return;
+    const panelW = Math.min(680, w - 36);
+    const panelH = 420;
+    const px = (w - panelW) / 2;
+    const py = (h - panelH) / 2 - 12;
+    const pointer = context.input?.pointer;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(4, 8, 14, 0.65)';
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.fillStyle = 'rgba(11, 18, 30, 0.97)';
+    ctx.strokeStyle = palette.accentCyan;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(px, py, panelW, panelH, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = palette.accentCyan;
+    ctx.font = '700 15px Consolas, monospace';
+    ctx.fillText('SURVIVOR BAG & EQUIPMENT', px + 24, py + 32);
+
+    const closeRect = { x: px + panelW - 44, y: py + 14, w: 28, h: 26 };
+    this._inventoryHitboxes.closeRect = closeRect;
+    ctx.fillStyle = 'rgba(229, 107, 111, 0.16)';
+    ctx.strokeStyle = palette.danger;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(closeRect.x, closeRect.y, closeRect.w, closeRect.h, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = palette.textPrimary;
+    ctx.font = '700 13px Consolas, monospace';
+    ctx.fillText('X', closeRect.x + closeRect.w / 2, closeRect.y + 18);
+    ctx.textAlign = 'left';
+
+    // Resources grid (left/top section)
+    ctx.fillStyle = palette.textMuted;
+    ctx.font = '700 11px Consolas, monospace';
+    ctx.fillText('MATERIALS & SUPPLIES', px + 24, py + 62);
+
+    const keys = Object.keys(context.config.resourceMeta);
+    const cardW = (panelW - 64) / 4;
+    keys.forEach((key, idx) => {
+      const meta = context.config.resourceMeta[key];
+      const col = idx % 4;
+      const row = Math.floor(idx / 4);
+      const cx = px + 24 + col * (cardW + 5);
+      const cy = py + 74 + row * 56;
+
+      ctx.fillStyle = 'rgba(18, 28, 44, 0.88)';
+      ctx.strokeStyle = 'rgba(142, 165, 192, 0.24)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(cx, cy, cardW, 48, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = meta.color;
+      ctx.beginPath();
+      ctx.arc(cx + 14, cy + 16, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = palette.textMuted;
+      ctx.font = '600 11px Consolas, monospace';
+      ctx.fillText(meta.label.toUpperCase(), cx + 25, cy + 20);
+
+      ctx.fillStyle = palette.textPrimary;
+      ctx.font = '700 16px Consolas, monospace';
+      ctx.fillText(String(this.inventory.getCount(key)), cx + 14, cy + 39);
+    });
+
+    // Quick consume buttons
+    const eatRect = { x: px + 24, y: py + 196, w: (panelW - 60) / 2, h: 36 };
+    const drinkRect = { x: px + 36 + (panelW - 60) / 2, y: py + 196, w: (panelW - 60) / 2, h: 36 };
+    this._inventoryHitboxes.eatRect = eatRect;
+    this._inventoryHitboxes.drinkRect = drinkRect;
+
+    this._renderMiniActionPill(
+      ctx,
+      eatRect,
+      `EAT BERRIES (${this.inventory.getCount('berries')})`,
+      '#e06377',
+      pointer?.inside && this._hitRect(pointer.x, pointer.y, eatRect)
+    );
+    this._renderMiniActionPill(
+      ctx,
+      drinkRect,
+      `DRINK WATER (${this.inventory.getCount('water')})`,
+      '#6ec6ff',
+      pointer?.inside && this._hitRect(pointer.x, pointer.y, drinkRect)
+    );
+
+    // Tools & durability list
+    ctx.fillStyle = palette.textMuted;
+    ctx.font = '700 11px Consolas, monospace';
+    ctx.fillText('TOOLS & DURABILITY (CLICK TO EQUIP)', px + 24, py + 256);
+
+    this._inventoryHitboxes.toolRects = [];
+    const tw = (panelW - 64) / 2;
+    this.inventory.tools.forEach((tool, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const tx = px + 24 + col * (tw + 16);
+      const ty = py + 268 + row * 62;
+      const rect = { x: tx, y: ty, w: tw, h: 52 };
+      this._inventoryHitboxes.toolRects.push(rect);
+
+      const equipped = idx === this.inventory.equippedIndex;
+      ctx.fillStyle = equipped ? 'rgba(34, 62, 92, 0.94)' : 'rgba(16, 26, 40, 0.88)';
+      ctx.strokeStyle = equipped
+        ? palette.accentCyan
+        : tool.unlocked
+          ? 'rgba(142, 165, 192, 0.3)'
+          : 'rgba(142, 165, 192, 0.14)';
+      ctx.lineWidth = equipped ? 1.8 : 1;
+      ctx.beginPath();
+      ctx.roundRect(rect.x, rect.y, rect.w, rect.h, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = tool.unlocked ? palette.textPrimary : palette.textMuted;
+      ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(
+        `[${tool.key}] ${tool.name}${equipped ? ' (EQUIPPED)' : !tool.unlocked ? ' (LOCKED)' : ''}`,
+        rect.x + 12,
+        rect.y + 22
+      );
+
+      const durLabel = Number.isFinite(tool.maxDurability)
+        ? `Durability: ${tool.durability}/${tool.maxDurability}`
+        : 'Durability: Infinite';
+      ctx.fillStyle = palette.textMuted;
+      ctx.font = '500 11px Consolas, monospace';
+      ctx.fillText(durLabel, rect.x + 12, rect.y + 40);
+    });
+
+    ctx.restore();
+  }
+
   _renderDebugOverlay(ctx, context) {
     const { layout } = context.scaler;
     const { loop, camera, input } = context;
@@ -1911,59 +2266,179 @@ export class ShelterScene extends BaseScene {
     ctx.textAlign = 'left';
   }
 
-  _renderGameOverOverlay(ctx, w, h, palette) {
+  _renderPauseOverlay(ctx, w, h, palette, context) {
+    const pointer = context?.input?.pointer;
+    const panelW = 360;
+    const panelH = 310;
+    const px = w / 2 - panelW / 2;
+    const py = h / 2 - panelH / 2;
+
     ctx.save();
-    ctx.fillStyle = 'rgba(6, 8, 14, 0.78)';
+    ctx.fillStyle = 'rgba(5, 8, 14, 0.72)';
     ctx.fillRect(0, 0, w, h);
 
-    ctx.fillStyle = 'rgba(18, 22, 34, 0.96)';
+    ctx.fillStyle = 'rgba(14, 22, 36, 0.96)';
+    ctx.strokeStyle = palette.accentCyan;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(px, py, panelW, panelH, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = palette.accentCyan;
+    ctx.font = '700 12px Consolas, monospace';
+    ctx.fillText(this.difficulty?.label ?? 'HARD', w / 2, py + 28);
+
+    ctx.fillStyle = palette.textPrimary;
+    ctx.font = '700 26px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText('GAME PAUSED', w / 2, py + 56);
+
+    const btnW = panelW - 56;
+    const btnH = 42;
+    const bx = px + 28;
+    const resume = { x: bx, y: py + 82, w: btnW, h: btnH };
+    const settings = { x: bx, y: py + 134, w: btnW, h: btnH };
+    const restart = { x: bx, y: py + 186, w: btnW, h: btnH };
+    const menu = { x: bx, y: py + 238, w: btnW, h: btnH };
+    this._pauseHitboxes = { resume, settings, restart, menu };
+
+    const specs = [
+      { rect: resume, label: 'RESUME [P / ESC]', accent: palette.success },
+      { rect: settings, label: 'SETTINGS', accent: palette.accentCyan },
+      { rect: restart, label: 'RESTART RUN', accent: palette.warmLantern },
+      { rect: menu, label: 'MAIN MENU [M]', accent: palette.danger },
+    ];
+
+    for (const sp of specs) {
+      const hov = pointer?.inside && this._hitRect(pointer.x, pointer.y, sp.rect);
+      this._renderMiniActionPill(ctx, sp.rect, sp.label, sp.accent, hov);
+    }
+
+    ctx.restore();
+  }
+
+  _renderGameOverOverlay(ctx, w, h, palette, context) {
+    const pointer = context?.input?.pointer;
+    const panelW = 440;
+    const panelH = 264;
+    const px = w / 2 - panelW / 2;
+    const py = h / 2 - panelH / 2;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(6, 8, 14, 0.8)';
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.fillStyle = 'rgba(18, 22, 34, 0.97)';
     ctx.strokeStyle = palette.danger;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(w / 2 - 200, h / 2 - 86, 400, 172, 10);
+    ctx.roundRect(px, py, panelW, panelH, 10);
     ctx.fill();
     ctx.stroke();
 
     ctx.textAlign = 'center';
     ctx.fillStyle = palette.danger;
     ctx.font = '700 28px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('SURVIVOR COLLAPSED', w / 2, h / 2 - 26);
+    ctx.fillText('SURVIVOR COLLAPSED', w / 2, py + 48);
 
     ctx.fillStyle = palette.textPrimary;
     ctx.font = '500 14px "Segoe UI", system-ui, sans-serif';
     ctx.fillText(
-      `Cause: ${this.survival?.causeOfDeath ?? 'Storm'} (${this.difficulty?.label ?? 'HARD'})`,
+      `Cause: ${this.survival?.causeOfDeath ?? 'Storm'}  •  Difficulty: ${this.difficulty?.label ?? 'HARD'}`,
       w / 2,
-      h / 2 + 6
+      py + 82
     );
 
+    const built = this.construction?.placedPieces.filter((p) => !p.destroyed).length ?? 0;
     ctx.fillStyle = palette.textMuted;
-    ctx.font = '400 13px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('Press ENTER / SPACE to Retry   |   M for Title', w / 2, h / 2 + 44);
+    ctx.font = '500 12.5px Consolas, monospace';
+    ctx.fillText(`Shelter Pieces Built: ${built}`, w / 2, py + 112);
+
+    const primary = { x: px + 36, y: py + 148, w: panelW - 72, h: 42 };
+    const secondary = { x: px + 36, y: py + 200, w: panelW - 72, h: 40 };
+    this._endHitboxes = { primary, secondary, tertiary: null };
+
+    this._renderMiniActionPill(
+      ctx,
+      primary,
+      'RETRY [ENTER]',
+      palette.success,
+      pointer?.inside && this._hitRect(pointer.x, pointer.y, primary)
+    );
+    this._renderMiniActionPill(
+      ctx,
+      secondary,
+      'MAIN MENU [M]',
+      palette.accentCyan,
+      pointer?.inside && this._hitRect(pointer.x, pointer.y, secondary)
+    );
     ctx.restore();
   }
 
-  _renderPauseOverlay(ctx, w, h, palette) {
+  _renderVictoryOverlay(ctx, w, h, palette, context) {
+    const pointer = context?.input?.pointer;
+    const panelW = 480;
+    const panelH = 330;
+    const px = w / 2 - panelW / 2;
+    const py = h / 2 - panelH / 2;
+    const summary = this.structural?.getSummary(this.construction?.placedPieces ?? []);
+
     ctx.save();
-    ctx.fillStyle = 'rgba(5, 8, 14, 0.65)';
+    ctx.fillStyle = 'rgba(5, 10, 16, 0.78)';
     ctx.fillRect(0, 0, w, h);
 
-    ctx.fillStyle = 'rgba(16, 24, 38, 0.94)';
-    ctx.strokeStyle = palette.accentCyan;
-    ctx.lineWidth = 2;
+    ctx.fillStyle = 'rgba(12, 22, 34, 0.97)';
+    ctx.strokeStyle = palette.success;
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.roundRect(w / 2 - 170, h / 2 - 70, 340, 140, 10);
+    ctx.roundRect(px, py, panelW, panelH, 10);
     ctx.fill();
     ctx.stroke();
 
     ctx.textAlign = 'center';
+    ctx.fillStyle = palette.success;
+    ctx.font = '700 12px Consolas, monospace';
+    ctx.fillText(`${this.difficulty?.label ?? 'HARD'} DIFFICULTY CLEARED`, w / 2, py + 32);
+
     ctx.fillStyle = palette.textPrimary;
-    ctx.font = '700 28px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('PAUSED', w / 2, h / 2 - 12);
+    ctx.font = '700 30px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText('STORM SURVIVED!', w / 2, py + 66);
 
     ctx.fillStyle = palette.textMuted;
-    ctx.font = '400 14px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('Press P or ESC to resume   |   M for Title', w / 2, h / 2 + 26);
+    ctx.font = '500 13px Consolas, monospace';
+    ctx.fillText(
+      `Health: ${Math.round(this.survival?.health ?? 100)}%   |   Shelter: ${summary?.totalPieces ?? 0} pcs (${summary?.averageHealthPct ?? 100}% HP)`,
+      w / 2,
+      py + 104
+    );
+
+    const primary = { x: px + 40, y: py + 136, w: panelW - 80, h: 42 };
+    const secondary = { x: px + 40, y: py + 188, w: panelW - 80, h: 42 };
+    const tertiary = { x: px + 40, y: py + 240, w: panelW - 80, h: 42 };
+    this._endHitboxes = { primary, secondary, tertiary };
+
+    this._renderMiniActionPill(
+      ctx,
+      primary,
+      'CONTINUE FREEPLAY',
+      palette.success,
+      pointer?.inside && this._hitRect(pointer.x, pointer.y, primary)
+    );
+    this._renderMiniActionPill(
+      ctx,
+      secondary,
+      'PLAY AGAIN [ENTER]',
+      palette.accentCyan,
+      pointer?.inside && this._hitRect(pointer.x, pointer.y, secondary)
+    );
+    this._renderMiniActionPill(
+      ctx,
+      tertiary,
+      'MAIN MENU [M]',
+      palette.warmLantern,
+      pointer?.inside && this._hitRect(pointer.x, pointer.y, tertiary)
+    );
     ctx.restore();
   }
 }

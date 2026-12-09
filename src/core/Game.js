@@ -6,6 +6,7 @@ import { InputManager } from '../systems/InputManager.js';
 import { SceneManager } from '../systems/SceneManager.js';
 import { AssetManager } from '../systems/AssetManager.js';
 import { Camera2D } from '../systems/Camera2D.js';
+import { SettingsSystem } from '../systems/SettingsSystem.js';
 import { TitleScene } from '../scenes/TitleScene.js';
 import { ShelterScene } from '../scenes/ShelterScene.js';
 
@@ -34,6 +35,7 @@ export class Game {
     this.container = container ?? canvas.parentElement;
 
     this.events = new EventBus();
+    this.settings = new SettingsSystem(this.events);
     this.assets = new AssetManager(this.events);
     this.scaler = new CanvasScaler(this.canvas, this.container, {
       logicalWidth: config.logicalWidth,
@@ -56,6 +58,13 @@ export class Game {
       viewportWidth: config.logicalWidth,
       viewportHeight: config.logicalHeight,
       worldBounds: config.worldBounds,
+      shakeEnabled: this.settings.get('cameraShake'),
+    });
+
+    this.events.on('settings:changed', ({ key, value }) => {
+      if (key === 'cameraShake') {
+        this.camera.shakeEnabled = Boolean(value);
+      }
     });
 
     this.loop = new GameLoop({
@@ -75,6 +84,7 @@ export class Game {
     const sharedContext = {
       config: this.config,
       events: this.events,
+      settings: this.settings,
       assets: this.assets,
       scaler: this.scaler,
       input: this.input,

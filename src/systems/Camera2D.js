@@ -16,6 +16,7 @@ export class Camera2D {
     this.x = 0;
     this.y = 0;
     this.zoom = options.zoom ?? 1;
+    this.shakeEnabled = options.shakeEnabled ?? true;
 
     this._shakeIntensity = 0;
     this._shakeDuration = 0;
@@ -58,6 +59,7 @@ export class Camera2D {
    * @param {number} duration Duration in seconds.
    */
   shake(intensity = 8, duration = 0.35) {
+    if (!this.shakeEnabled) return;
     this._shakeIntensity = Math.max(this._shakeIntensity, intensity);
     this._shakeDuration = Math.max(duration, 0.001);
     this._shakeTimer = this._shakeDuration;

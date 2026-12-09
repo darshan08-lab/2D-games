@@ -1,21 +1,27 @@
 import { BaseScene } from './BaseScene.js';
 import { EntityManager } from '../systems/EntityManager.js';
 import { WeatherParticle } from '../entities/WeatherParticle.js';
+import { SettingsModal } from '../ui/SettingsModal.js';
 
 const DIFFICULTY_ORDER = ['easy', 'normal', 'hard'];
 
 /**
- * Atmospheric Title Screen for Storm Shelter with Easy / Normal / Hard difficulty selector (Hard default).
+ * Polished Main Menu screen for Storm Shelter featuring Easy/Normal/Hard
+ * difficulty selection (Hard default), animated storm backdrop, and Settings modal.
  */
 export class TitleScene extends BaseScene {
   constructor() {
     super();
     this.entities = new EntityManager();
+    this.settingsModal = new SettingsModal();
     this.time = 0;
     this.lightningAlpha = 0;
     this.nextLightningIn = 3.5;
+
     this.buttonHovered = false;
-    this.buttonRect = { x: 490, y: 495, width: 300, height: 56 };
+    this.settingsHovered = false;
+    this.buttonRect = { x: 480, y: 472, width: 320, height: 54 };
+    this.settingsButtonRect = { x: 540, y: 540, width: 200, height: 42 };
     this.selectedDifficulty = 'hard';
     this.diffRects = [];
   }
@@ -24,6 +30,7 @@ export class TitleScene extends BaseScene {
     this.time = 0;
     this.lightningAlpha = 0;
     this.nextLightningIn = 2.8;
+    this.settingsModal.close();
     this.selectedDifficulty =
       params?.difficultyId ?? context.config.defaultDifficulty ?? 'hard';
     this.entities.clear();
@@ -37,6 +44,7 @@ export class TitleScene extends BaseScene {
   }
 
   onExit() {
+    this.settingsModal.close();
     this.entities.clear();
   }
 
@@ -53,6 +61,25 @@ export class TitleScene extends BaseScene {
       this.lightningAlpha = Math.max(0, this.lightningAlpha - dt * 1.4);
     }
 
+    const pointer = context.input.pointer;
+
+    // Handle Settings modal interactions cleanly when open
+    if (this.settingsModal.isOpen) {
+      if (context.input.wasKeyPressed('Escape') || context.input.wasKeyPressed('KeyS')) {
+        this.settingsModal.close();
+        return;
+      }
+      if (pointer.wasPressed) {
+        this.settingsModal.handleClick(pointer.x, pointer.y, context.settings);
+      }
+      return;
+    }
+
+    if (context.input.wasKeyPressed('KeyS')) {
+      this.settingsModal.open();
+      return;
+    }
+
     // Keyboard difficulty switching (1/2/3 or Left/Right)
     if (context.input.wasKeyPressed('Digit1')) this.selectedDifficulty = 'easy';
     else if (context.input.wasKeyPressed('Digit2')) this.selectedDifficulty = 'normal';
@@ -65,7 +92,6 @@ export class TitleScene extends BaseScene {
       this.selectedDifficulty = DIFFICULTY_ORDER[(idx + 1) % DIFFICULTY_ORDER.length];
     }
 
-    const pointer = context.input.pointer;
     const btn = this.buttonRect;
     this.buttonHovered =
       pointer.inside &&
@@ -74,7 +100,20 @@ export class TitleScene extends BaseScene {
       pointer.y >= btn.y &&
       pointer.y <= btn.y + btn.height;
 
+    const sBtn = this.settingsButtonRect;
+    this.settingsHovered =
+      pointer.inside &&
+      pointer.x >= sBtn.x &&
+      pointer.x <= sBtn.x + sBtn.width &&
+      pointer.y >= sBtn.y &&
+      pointer.y <= sBtn.y + sBtn.height;
+
     if (pointer.wasPressed && pointer.inside) {
+      if (this.settingsHovered) {
+        this.settingsModal.open();
+        return;
+      }
+
       for (const dr of this.diffRects) {
         if (
           pointer.x >= dr.x &&
@@ -116,6 +155,17 @@ export class TitleScene extends BaseScene {
     this._renderHorizonAndShelter(ctx, w, h, palette);
     this.entities.render(ctx, context);
     this._renderTitleTypography(ctx, w, h, palette, context);
+
+    if (this.settingsModal.isOpen) {
+      this.settingsModal.render(
+        ctx,
+        w,
+        h,
+        palette,
+        context.settings,
+        context.input.pointer
+      );
+    }
   }
 
   _renderHorizonAndShelter(ctx, w, h, palette) {
@@ -161,29 +211,30 @@ export class TitleScene extends BaseScene {
   }
 
   _renderTitleTypography(ctx, w, h, palette, context) {
+    const pointer = context.input.pointer;
     ctx.save();
     ctx.textAlign = 'center';
 
     ctx.fillStyle = palette.accentCyan;
     ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText(context.config.phaseLabel, w / 2, 148);
+    ctx.fillText(context.config.phaseLabel, w / 2, 136);
 
     ctx.fillStyle = palette.textPrimary;
     ctx.font = '700 64px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('STORM SHELTER', w / 2, 214);
+    ctx.fillText('STORM SHELTER', w / 2, 202);
 
     ctx.fillStyle = palette.textMuted;
     ctx.font = '400 17px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('Hold the perimeter. Keep the lights alive.', w / 2, 252);
+    ctx.fillText('Gather. Craft. Build. Survive the tempest.', w / 2, 238);
 
-    // Difficulty selector pills (Easy / Normal / Hard)
+    // Difficulty selector cards (Easy / Normal / Hard)
     const diffs = context.config.difficulties;
-    const pillW = 122;
-    const pillH = 38;
-    const gap = 12;
+    const pillW = 134;
+    const pillH = 44;
+    const gap = 14;
     const totalW = DIFFICULTY_ORDER.length * pillW + (DIFFICULTY_ORDER.length - 1) * gap;
     const startX = w / 2 - totalW / 2;
-    const pillY = 342;
+    const pillY = 318;
 
     ctx.fillStyle = palette.textMuted;
     ctx.font = '600 11.5px Consolas, monospace';
@@ -194,47 +245,76 @@ export class TitleScene extends BaseScene {
       const cfg = diffs[id];
       const px = startX + idx * (pillW + gap);
       const selected = this.selectedDifficulty === id;
+      const hovered =
+        pointer.inside &&
+        pointer.x >= px &&
+        pointer.x <= px + pillW &&
+        pointer.y >= pillY &&
+        pointer.y <= pillY + pillH;
       this.diffRects.push({ id, x: px, y: pillY, w: pillW, h: pillH });
 
       const accent =
         id === 'hard' ? palette.danger : id === 'normal' ? palette.warmLantern : palette.success;
 
-      ctx.fillStyle = selected ? 'rgba(28, 46, 70, 0.94)' : 'rgba(12, 20, 34, 0.78)';
-      ctx.strokeStyle = selected ? accent : 'rgba(142, 165, 192, 0.32)';
-      ctx.lineWidth = selected ? 2 : 1;
+      ctx.fillStyle = selected
+        ? 'rgba(28, 48, 74, 0.96)'
+        : hovered
+          ? 'rgba(20, 34, 52, 0.9)'
+          : 'rgba(12, 20, 34, 0.78)';
+      ctx.strokeStyle = selected ? accent : hovered ? palette.accentCyan : 'rgba(142, 165, 192, 0.32)';
+      ctx.lineWidth = selected ? 2.2 : 1.2;
       ctx.beginPath();
-      ctx.roundRect(px, pillY, pillW, pillH, 7);
+      ctx.roundRect(px, pillY, pillW, pillH, 8);
       ctx.fill();
       ctx.stroke();
 
       ctx.fillStyle = selected ? accent : palette.textPrimary;
-      ctx.font = '700 13px Consolas, monospace';
-      ctx.fillText(cfg.label, px + pillW / 2, pillY + 24);
+      ctx.font = '700 13.5px Consolas, monospace';
+      ctx.fillText(cfg.label, px + pillW / 2, pillY + 27);
     });
 
     const activeDiff = diffs[this.selectedDifficulty] ?? diffs.hard;
     ctx.fillStyle = palette.textPrimary;
     ctx.font = '500 13.5px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText(activeDiff.summary, w / 2, pillY + 66);
+    ctx.fillText(activeDiff.summary, w / 2, pillY + 72);
 
-    // Enter Shelter button
+    // Primary CTA: ENTER SHELTER
     const btn = this.buttonRect;
-    ctx.fillStyle = this.buttonHovered ? '#284566' : '#182a40';
-    ctx.strokeStyle = this.buttonHovered ? palette.accentCyan : '#42648c';
+    const ctaPulse = this.buttonHovered ? 1.02 : 1;
+    ctx.save();
+    ctx.translate(btn.x + btn.width / 2, btn.y + btn.height / 2);
+    ctx.scale(ctaPulse, ctaPulse);
+    ctx.fillStyle = this.buttonHovered ? '#2a4d73' : '#1b314b';
+    ctx.strokeStyle = this.buttonHovered ? palette.accentCyan : '#4a729e';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(btn.x, btn.y, btn.width, btn.height, 8);
+    ctx.roundRect(-btn.width / 2, -btn.height / 2, btn.width, btn.height, 9);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = palette.textPrimary;
-    ctx.font = '600 18px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('ENTER SHELTER', w / 2, btn.y + 34);
+    ctx.font = '700 18px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText('ENTER SHELTER', 0, 6);
+    ctx.restore();
+
+    // Secondary CTA: SETTINGS [S]
+    const sBtn = this.settingsButtonRect;
+    ctx.fillStyle = this.settingsHovered ? 'rgba(30, 48, 72, 0.92)' : 'rgba(14, 22, 36, 0.85)';
+    ctx.strokeStyle = this.settingsHovered ? palette.accentCyan : 'rgba(142, 165, 192, 0.38)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(sBtn.x, sBtn.y, sBtn.width, sBtn.height, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = palette.textPrimary;
+    ctx.font = '600 13.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText('SETTINGS [S]', sBtn.x + sBtn.width / 2, sBtn.y + 26);
 
     const blink = 0.55 + Math.sin(this.time * 3.2) * 0.25;
     ctx.fillStyle = `rgba(142, 165, 192, ${blink.toFixed(2)})`;
-    ctx.font = '400 13.5px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('Click button or press ENTER / SPACE to launch', w / 2, btn.y + 82);
+    ctx.font = '400 13px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText('Press ENTER / SPACE to launch   |   S for Settings', w / 2, sBtn.y + 68);
 
     const { cssWidth, cssHeight, effectiveDpr } = context.scaler.layout;
     ctx.fillStyle = 'rgba(142, 165, 192, 0.6)';
