@@ -3,7 +3,7 @@
  */
 export const GAME_CONFIG = Object.freeze({
   title: 'Storm Shelter',
-  phaseLabel: 'PHASE 07 — SHELTER CONSTRUCTION SYSTEM',
+  phaseLabel: 'PHASE 09 — STORM COUNTDOWN & PREPARATION',
   logicalWidth: 1280,
   logicalHeight: 720,
   maxDpr: 2,
@@ -12,6 +12,49 @@ export const GAME_CONFIG = Object.freeze({
   worldBounds: {
     width: 3200,
     height: 2200,
+  },
+  storm: {
+    preparationDuration: 150,
+    stormDuration: 60,
+    finalWarningSeconds: 10,
+    stages: [
+      {
+        id: 'calm_prep',
+        label: 'CALM PREPARATION',
+        minRatio: 0.6,
+        windVx: -95,
+        rainIntensity: 0.4,
+        skyDarkness: 0.08,
+        stormDps: 0,
+      },
+      {
+        id: 'rising_winds',
+        label: 'RISING WINDS',
+        minRatio: 0.3,
+        windVx: -195,
+        rainIntensity: 0.72,
+        skyDarkness: 0.32,
+        stormDps: 0,
+      },
+      {
+        id: 'squall_warning',
+        label: 'SQUALL WARNING',
+        minRatio: 0.0001,
+        windVx: -305,
+        rainIntensity: 1.05,
+        skyDarkness: 0.56,
+        stormDps: 0.5,
+      },
+      {
+        id: 'storm_active',
+        label: 'STORM ACTIVE',
+        minRatio: -1,
+        windVx: -410,
+        rainIntensity: 1.4,
+        skyDarkness: 0.78,
+        stormDps: 5.5,
+      },
+    ],
   },
   construction: {
     gridSize: 56,

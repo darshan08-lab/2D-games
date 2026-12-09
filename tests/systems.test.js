@@ -16,6 +16,7 @@ import { GatheringSystem } from '../src/systems/GatheringSystem.js';
 import { CraftingSystem } from '../src/systems/CraftingSystem.js';
 import { ConstructionSystem } from '../src/systems/ConstructionSystem.js';
 import { StructuralSystem } from '../src/systems/StructuralSystem.js';
+import { StormSystem } from '../src/systems/StormSystem.js';
 import { Game } from '../src/core/Game.js';
 import { Entity } from '../src/entities/Entity.js';
 import { Survivor } from '../src/entities/Survivor.js';
@@ -1220,6 +1221,150 @@ test('ShelterScene storm squall damages shelter and KeyF repairs nearest damaged
   game.loop.step(nowMs);
   game.input.releaseKey('KeyF');
   assert.equal(wall.health, wall.maxHealth);
+
+  game.destroy();
+});
+
+test('StormSystem progresses through preparation stages, warnings, pause/resume, and auto-activates storm', () => {
+  const events = new EventBus();
+  const stageLog = [];
+  let activated = 0;
+  let ended = 0;
+
+  events.on('storm:stageChanged', ({ stage }) => stageLog.push(stage.id));
+  events.on('storm:activated', () => { activated += 1; });
+  events.on('storm:ended', () => { ended += 1; });
+
+  const storm = new StormSystem(events);
+  storm.reset(100, 20);
+
+  assert.equal(storm.phase, 'preparation');
+  assert.equal(storm.currentStage.id, 'calm_prep');
+  assert.equal(StormSystem.formatTime(storm.remainingSeconds), '01:40');
+
+  const calmWind = storm.environment.windVx;
+  const calmRain = storm.environment.rainIntensity;
+
+  // Advance 45s -> 55s remaining (rising_winds)
+  for (let i = 0; i < 180; i += 1) storm.update(0.25);
+  assert.equal(storm.currentStage.id, 'rising_winds');
+  assert.ok(storm.environment.windVx < calmWind);
+  assert.ok(storm.environment.rainIntensity > calmRain);
+
+  // Pause freezes remainingSeconds cleanly
+  storm.pause();
+  const frozenAt = storm.remainingSeconds;
+  storm.update(0.25);
+  storm.update(0.25);
+  assert.equal(storm.remainingSeconds, frozenAt);
+  storm.resume();
+
+  // Advance 30s -> 25s remaining (squall_warning)
+  for (let i = 0; i < 120; i += 1) storm.update(0.25);
+  assert.equal(storm.currentStage.id, 'squall_warning');
+
+  // Advance 16s -> 9s remaining (final warning)
+  for (let i = 0; i < 64; i += 1) storm.update(0.25);
+  assert.equal(storm.activeWarning.title, 'FINAL WARNING');
+
+  // Advance remaining 10s -> automatic storm activation
+  for (let i = 0; i < 40; i += 1) storm.update(0.25);
+  assert.equal(storm.phase, 'active');
+  assert.equal(storm.currentStage.id, 'storm_active');
+  assert.equal(activated, 1);
+  assert.ok(storm.environment.stormDps > 0);
+
+  // Advance full 20s storm duration -> storm ends
+  for (let i = 0; i < 80; i += 1) storm.update(0.25);
+  assert.equal(storm.phase, 'ended');
+  assert.equal(ended, 1);
+  assert.deepEqual(stageLog, ['rising_winds', 'squall_warning', 'storm_active']);
+});
+
+test('ShelterScene runs full preparation-to-storm transition and handles pause/resume without timer jump', () => {
+  const ctx = createMockCanvasContext();
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    focus: () => {},
+  };
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.start();
+  game.scenes.switchTo('shelter', { preparationDuration: 3, stormDuration: 5 });
+  const scene = game.scenes.currentScene;
+
+  // Build an outdoor roof panel & check shelter exposure detection
+  scene.inventory.addBundle({ wooden_planks: 6, leaves: 4 });
+  const roofGrid = scene.construction.snapToGrid(scene.player.x, 1400);
+  scene.player.y = 1380;
+  const roofRes = scene.construction.placePiece('roof_panel', roofGrid.gridX, roofGrid.gridY, 0, {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+    structural: scene.structural,
+    worldBounds: game.config.worldBounds,
+  });
+  assert.equal(roofRes.ok, true);
+  const roof = roofRes.piece;
+
+  // Standing under built roof counts as SHELTERED
+  scene.player.x = roof.x;
+  scene.player.y = roof.y;
+  assert.equal(
+    scene.storm.isPlayerSheltered(scene.player, scene.shelterBounds, scene.construction.placedPieces).sheltered,
+    true
+  );
+
+  // Pause via KeyP, simulate 10s elapsed wall clock, resume -> countdown must NOT jump
+  game.input.pressKey('KeyP');
+  nowMs += 16;
+  game.loop.step(nowMs);
+  game.input.releaseKey('KeyP');
+  assert.equal(game.loop.isPaused, true);
+  const pausedRemaining = scene.storm.remainingSeconds;
+
+  nowMs += 10000;
+  game.loop.step(nowMs);
+  assert.equal(scene.storm.remainingSeconds, pausedRemaining);
+
+  game.input.pressKey('KeyP');
+  nowMs += 16;
+  game.loop.step(nowMs);
+  game.input.releaseKey('KeyP');
+  assert.equal(game.loop.isPaused, false);
+
+  // Advance 3.5s in 50ms steps -> countdown hits 0 and automatically activates storm
+  const initialRainSpeed = scene.entities.queryByTag('weather')[0].speed;
+  for (let i = 0; i < 80; i += 1) {
+    nowMs += 50;
+    game.loop.step(nowMs);
+  }
+
+  assert.equal(scene.storm.phase, 'active');
+  assert.ok(scene.entities.queryByTag('weather')[0].speed > initialRainSpeed);
+  assert.ok(roof.health < roof.maxHealth);
 
   game.destroy();
 });

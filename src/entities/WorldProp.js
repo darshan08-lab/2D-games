@@ -86,13 +86,15 @@ export class TreeProp extends Entity {
     return { x: this.x - r, y: this.y - r, width: r * 2, height: r * 2 };
   }
 
-  update(dt) {
-    this.swayPhase += dt * 2.1;
+  update(dt, context = {}) {
+    const intensity = context.storm?.environment?.rainIntensity ?? 0.5;
+    this.swayPhase += dt * (1.8 + intensity * 1.9);
+    this._swayAmp = 1 + intensity * 0.9;
   }
 
   render(ctx) {
     const s = this.scale;
-    const sway = Math.sin(this.swayPhase) * 3.2 * s;
+    const sway = Math.sin(this.swayPhase) * 2.6 * s * (this._swayAmp ?? 1);
     const shakeX = this.hitShakeTimer > 0 ? Math.sin(this.hitShakeTimer * 55) * 3 : 0;
 
     ctx.save();
@@ -265,13 +267,15 @@ export class BushProp extends Entity {
     return { x: this.x - r, y: this.y - r, width: r * 2, height: r * 2 };
   }
 
-  update(dt) {
-    this.quiverPhase += dt * 3.1;
+  update(dt, context = {}) {
+    const intensity = context.storm?.environment?.rainIntensity ?? 0.5;
+    this.quiverPhase += dt * (2.6 + intensity * 2.8);
+    this._swayAmp = 1 + intensity * 0.8;
   }
 
   render(ctx) {
     const r = this.radius;
-    const sway = Math.sin(this.quiverPhase) * 1.4;
+    const sway = Math.sin(this.quiverPhase) * 1.2 * (this._swayAmp ?? 1);
 
     ctx.save();
     ctx.translate(this.x, this.y);

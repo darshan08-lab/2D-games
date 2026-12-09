@@ -67,6 +67,7 @@ export class Game {
       now,
       onFixedUpdate: (fixedDt) => this._fixedUpdate(fixedDt),
       onUpdate: (dt) => this._update(dt),
+      onPausedUpdate: () => this._pausedUpdate(),
       onRender: (alpha) => this._render(alpha),
       onFpsUpdate: (metrics) => this.events.emit('loop:fps', metrics),
     });
@@ -118,6 +119,13 @@ export class Game {
 
   _update(dt) {
     this.scenes.update(dt);
+    this.input.endFrame();
+  }
+
+  _pausedUpdate() {
+    if (typeof this.scenes.currentScene?.onPausedUpdate === 'function') {
+      this.scenes.currentScene.onPausedUpdate(this.context);
+    }
     this.input.endFrame();
   }
 

@@ -21,6 +21,7 @@ export class GameLoop {
 
     this.onFixedUpdate = options.onFixedUpdate ?? (() => {});
     this.onUpdate = options.onUpdate ?? (() => {});
+    this.onPausedUpdate = options.onPausedUpdate ?? (() => {});
     this.onRender = options.onRender ?? (() => {});
     this.onFpsUpdate = options.onFpsUpdate ?? (() => {});
 
@@ -152,6 +153,8 @@ export class GameLoop {
       }
 
       this.onUpdate(dt);
+    } else {
+      this.onPausedUpdate(dt);
     }
 
     const alpha = this.fixedStep > 0 ? this._accumulator / this.fixedStep : 0;

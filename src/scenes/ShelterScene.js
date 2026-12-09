@@ -8,6 +8,7 @@ import { GatheringSystem } from '../systems/GatheringSystem.js';
 import { CraftingSystem } from '../systems/CraftingSystem.js';
 import { ConstructionSystem } from '../systems/ConstructionSystem.js';
 import { StructuralSystem } from '../systems/StructuralSystem.js';
+import { StormSystem } from '../systems/StormSystem.js';
 
 /**
  * Interactive Storm Shelter scene featuring wilderness exploration, resource gathering,
@@ -24,6 +25,7 @@ export class ShelterScene extends BaseScene {
     this.crafting = null;
     this.construction = null;
     this.structural = null;
+    this.storm = null;
     this.colliders = [];
     this.interactables = [];
 
@@ -49,6 +51,7 @@ export class ShelterScene extends BaseScene {
     this._buildToggleRect = null;
     this._repairButtonRect = null;
     this._stormGustTimer = 22;
+    this._lightningTimer = 7;
     this._buildUiHitboxes = {
       pieceRects: [],
       rotateRect: null,
@@ -63,7 +66,7 @@ export class ShelterScene extends BaseScene {
     this._lastPointerPos = { x: 0, y: 0 };
   }
 
-  onEnter(_params, context) {
+  onEnter(params, context) {
     this.entities.clear();
     this.colliders = [];
     this.interactables = [];
@@ -90,7 +93,12 @@ export class ShelterScene extends BaseScene {
       context.config.buildingPieces,
       { ...context.config.construction, structural: this.structural }
     );
+    this.storm = new StormSystem(context.events, context.config.storm);
+    if (params?.preparationDuration || params?.stormDuration) {
+      this.storm.reset(params.preparationDuration, params.stormDuration);
+    }
     this._stormGustTimer = 22;
+    this._lightningTimer = 7;
 
     this.world = new WildernessWorld(worldBounds);
     const built = this.world.populate(this.entities);
@@ -143,11 +151,28 @@ export class ShelterScene extends BaseScene {
     this.crafting = null;
     this.construction = null;
     this.structural = null;
+    this.storm = null;
     this.inventory = null;
     this.world = null;
     this.player = null;
     if (context.loop.isPaused) {
       context.loop.resume();
+    }
+  }
+
+  /**
+   * Handles resume & title return keys while the game loop is paused.
+   * @param {object} context
+   */
+  onPausedUpdate(context) {
+    const { input, loop, scenes } = context;
+    if (input.wasKeyPressed('KeyP') || input.wasKeyPressed('Escape')) {
+      loop.resume();
+      this.storm?.resume();
+    } else if (input.wasKeyPressed('KeyM')) {
+      loop.resume();
+      this.storm?.resume();
+      scenes.switchTo('title', null, 0.4);
     }
   }
 
@@ -188,7 +213,9 @@ export class ShelterScene extends BaseScene {
         this.construction.toggleBuildMode(false);
         this._showToast('Build Mode: OFF');
       } else {
-        loop.togglePause();
+        const paused = loop.togglePause();
+        if (paused) this.storm?.pause();
+        else this.storm?.resume();
       }
     }
 
@@ -299,19 +326,43 @@ export class ShelterScene extends BaseScene {
       gathering: this.gathering,
       crafting: this.crafting,
       construction: this.construction,
+      storm: this.storm,
       showToast: (msg) => this._showToast(msg),
     };
+
+    if (this.storm) {
+      if (loop.isPaused) {
+        this.storm.pause();
+      } else {
+        this.storm.resume();
+        this.storm.update(dt);
+      }
+
+      if (this.storm.phase === 'active') {
+        this._lightningTimer -= dt;
+        if (this._lightningTimer <= 0) {
+          this._lightningTimer = 4.5 + Math.random() * 4.5;
+          this.stormFlash = 0.32;
+          camera.shake(6, 0.25);
+        }
+      }
+    }
 
     if (!this.showCrafting) {
       this.entities.update(dt, simContext);
       if (this.structural && this.construction?.placedPieces.length > 0) {
-        this.structural.applyStormDamage(this.construction.placedPieces, 0.8 * dt, simContext);
-        this._stormGustTimer -= dt;
-        if (this._stormGustTimer <= 0) {
-          this._stormGustTimer = 24;
-          this.stormFlash = 0.25;
-          camera.shake(6, 0.28);
-          this.structural.applyStormDamage(this.construction.placedPieces, 18, simContext);
+        const dps = this.storm?.environment?.stormDps ?? 0.8;
+        if (dps > 0) {
+          this.structural.applyStormDamage(this.construction.placedPieces, dps * dt, simContext);
+        }
+        if (this.storm?.phase === 'active') {
+          this._stormGustTimer -= dt;
+          if (this._stormGustTimer <= 0) {
+            this._stormGustTimer = 14;
+            this.stormFlash = 0.28;
+            camera.shake(7, 0.3);
+            this.structural.applyStormDamage(this.construction.placedPieces, 18, simContext);
+          }
         }
       }
     }
@@ -370,13 +421,21 @@ export class ShelterScene extends BaseScene {
 
     ctx.restore();
 
+    if (this.storm?.environment?.skyDarkness > 0) {
+      const darkAlpha = Math.min(0.45, this.storm.environment.skyDarkness * 0.45);
+      ctx.fillStyle = `rgba(3, 7, 14, ${darkAlpha.toFixed(3)})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+
     if (this.stormFlash > 0) {
       ctx.fillStyle = `rgba(186, 218, 255, ${this.stormFlash.toFixed(3)})`;
       ctx.fillRect(0, 0, w, h);
     }
 
-    // Screen-space HUD, hotbar / build bar, minimap & crafting panel
+    // Screen-space HUD, storm countdown, hotbar / build bar, minimap & crafting panel
     this._renderHud(ctx, w, h, palette, context);
+    this._renderStormCountdownHud(ctx, w, palette);
+    this._renderWeatherWarning(ctx, w, palette);
     if (this.construction?.buildMode) {
       this._renderBuildBar(ctx, w, h, palette, context);
     } else {
@@ -940,23 +999,24 @@ export class ShelterScene extends BaseScene {
       });
     }
 
-    // Toast banner
+    // Toast banner (above hotbar so it never overlaps the top-center Storm Countdown HUD)
     if (this.toastTimer > 0 && this.toastText) {
       const alpha = Math.min(1, this.toastTimer * 1.5);
       ctx.globalAlpha = alpha;
-      ctx.font = '600 14px "Segoe UI", system-ui, sans-serif';
+      ctx.font = '600 13.5px "Segoe UI", system-ui, sans-serif';
       const tw = ctx.measureText(this.toastText).width + 36;
-      ctx.fillStyle = 'rgba(12, 20, 34, 0.9)';
+      const ty = h - 154;
+      ctx.fillStyle = 'rgba(12, 20, 34, 0.92)';
       ctx.strokeStyle = palette.accentCyan;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.roundRect(w / 2 - tw / 2, 22, tw, 36, 7);
+      ctx.roundRect(w / 2 - tw / 2, ty, tw, 34, 7);
       ctx.fill();
       ctx.stroke();
 
       ctx.textAlign = 'center';
       ctx.fillStyle = palette.textPrimary;
-      ctx.fillText(this.toastText, w / 2, 45);
+      ctx.fillText(this.toastText, w / 2, ty + 22);
       ctx.textAlign = 'left';
       ctx.globalAlpha = 1;
     }
@@ -977,6 +1037,132 @@ export class ShelterScene extends BaseScene {
       h - 26
     );
 
+    ctx.restore();
+  }
+
+  _renderStormCountdownHud(ctx, w, palette) {
+    if (!this.storm) return;
+    const cardW = 340;
+    const cardH = 66;
+    const x = w / 2 - cardW / 2;
+    const y = 16;
+
+    const stage = this.storm.currentStage;
+    const isStorm = this.storm.phase === 'active';
+    const isUrgent =
+      this.storm.phase === 'preparation' &&
+      this.storm.remainingSeconds <= this.storm.finalWarningSeconds;
+
+    const accent =
+      isStorm || isUrgent || stage.id === 'squall_warning'
+        ? palette.danger
+        : stage.id === 'rising_winds'
+          ? palette.warmLantern
+          : palette.accentCyan;
+
+    const shelterStatus = this.storm.isPlayerSheltered(
+      this.player,
+      this.shelterBounds,
+      this.construction?.placedPieces ?? []
+    );
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(8, 14, 22, 0.88)';
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(x, y, cardW, cardH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    // Stage title (top-left) & shelter exposure badge (top-right)
+    ctx.fillStyle = accent;
+    ctx.font = '700 11px Consolas, monospace';
+    ctx.fillText(stage.label, x + 14, y + 20);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = shelterStatus.sheltered ? palette.success : palette.warmLantern;
+    ctx.fillText(
+      shelterStatus.sheltered ? `SHELTERED (${shelterStatus.source})` : 'EXPOSED',
+      x + cardW - 14,
+      y + 20
+    );
+    ctx.textAlign = 'left';
+
+    // Countdown timer readout
+    const timeText =
+      this.storm.phase === 'preparation'
+        ? StormSystem.formatTime(this.storm.remainingSeconds)
+        : this.storm.phase === 'active'
+          ? StormSystem.formatTime(this.storm.stormRemainingSeconds)
+          : 'CLEARED';
+
+    ctx.fillStyle = isUrgent || isStorm ? palette.danger : palette.textPrimary;
+    ctx.font = '700 22px Consolas, monospace';
+    ctx.fillText(timeText, x + 14, y + 46);
+
+    ctx.fillStyle = palette.textMuted;
+    ctx.font = '500 11.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(
+      this.storm.phase === 'preparation'
+        ? 'until storm impact'
+        : this.storm.phase === 'active'
+          ? 'storm duration left'
+          : 'storm has passed',
+      x + 90,
+      y + 44
+    );
+
+    // Progress bar
+    const ratio =
+      this.storm.phase === 'preparation'
+        ? this.storm.preparationRatio
+        : this.storm.phase === 'active'
+          ? this.storm.stormRemainingSeconds / this.storm.stormDuration
+          : 1;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+    ctx.fillRect(x + 14, y + 54, cardW - 28, 5);
+    ctx.fillStyle = accent;
+    ctx.fillRect(x + 14, y + 54, Math.max(0, (cardW - 28) * ratio), 5);
+
+    ctx.restore();
+  }
+
+  _renderWeatherWarning(ctx, w, palette) {
+    const warn = this.storm?.activeWarning;
+    if (!warn) return;
+
+    const alpha = Math.min(1, warn.timer * 1.4);
+    const border =
+      warn.severity === 'critical'
+        ? palette.danger
+        : warn.severity === 'warn'
+          ? palette.warmLantern
+          : palette.accentCyan;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = '600 12.5px "Segoe UI", system-ui, sans-serif';
+    const boxW = Math.max(360, ctx.measureText(warn.message).width + 44);
+    const x = w / 2 - boxW / 2;
+    const y = 90;
+
+    ctx.fillStyle = 'rgba(10, 16, 26, 0.92)';
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(x, y, boxW, 44, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = border;
+    ctx.font = '700 11px Consolas, monospace';
+    ctx.fillText(warn.title, w / 2, y + 17);
+
+    ctx.fillStyle = palette.textPrimary;
+    ctx.font = '500 12.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(warn.message, w / 2, y + 35);
     ctx.restore();
   }
 

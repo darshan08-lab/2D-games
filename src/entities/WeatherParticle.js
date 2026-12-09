@@ -22,13 +22,23 @@ export class WeatherParticle extends Entity {
     this.boundsWidth = boundsWidth;
     this.boundsHeight = boundsHeight;
     this.skipCulling = options.skipCulling ?? true;
-    this.speed = 640 + Math.random() * 380;
+    this.baseSpeed = 580 + Math.random() * 340;
+    this.speed = this.baseSpeed;
     this.windVx = options.windVx ?? -175;
-    this.alpha = 0.16 + Math.random() * 0.28;
+    this.windJitter = (Math.random() - 0.5) * 35;
+    this.baseAlpha = 0.16 + Math.random() * 0.26;
+    this.alpha = this.baseAlpha;
     this.lineWidth = 1 + Math.random() * 0.8;
   }
 
   update(dt, context = {}) {
+    const env = context.storm?.environment;
+    if (env) {
+      this.windVx = env.windVx + this.windJitter;
+      this.speed = this.baseSpeed * (0.68 + env.rainIntensity * 0.42);
+      this.alpha = Math.min(0.65, this.baseAlpha * (0.45 + env.rainIntensity * 0.65));
+    }
+
     this.x += this.windVx * dt;
     this.y += this.speed * dt;
 
