@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 
 import { computeCanvasLayout } from '../src/core/CanvasScaler.js';
 import { GameLoop } from '../src/core/GameLoop.js';
@@ -22,6 +24,7 @@ import { StormPhysicsSystem } from '../src/systems/StormPhysicsSystem.js';
 import { SurvivalSystem } from '../src/systems/SurvivalSystem.js';
 import { AudioSystem } from '../src/systems/AudioSystem.js';
 import { SettingsSystem } from '../src/systems/SettingsSystem.js';
+import { SaveSystem } from '../src/systems/SaveSystem.js';
 import { Game } from '../src/core/Game.js';
 import { Entity } from '../src/entities/Entity.js';
 import { Survivor } from '../src/entities/Survivor.js';
@@ -2048,4 +2051,265 @@ test('Cross-platform: Portrait & Landscape layouts, mouse wheel, multitouch, and
   game.loop.step(nowMs);
 
   game.destroy();
+});
+
+test('SaveSystem persists and restores full run via Pause Menu and TitleScene CONTINUE', () => {
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+
+  const ctx = createMockCanvasContext();
+  const listeners = {};
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    removeEventListener: () => {},
+    setPointerCapture: () => {},
+    releasePointerCapture: () => {},
+    focus: () => {},
+  };
+
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+  game.saveSystem = new SaveSystem(game.events, mockStorage);
+  game.context.saveSystem = game.saveSystem;
+
+  game.start();
+  game.scenes.switchTo('shelter', { difficultyId: 'hard' });
+  const scene = game.scenes.currentScene;
+
+  // Populate inventory, craft Wooden Axe & Campfire, build Foundation + Door
+  scene.inventory.addBundle({
+    wood: 10,
+    stone: 6,
+    fiber: 4,
+    leaves: 4,
+    wooden_planks: 6,
+    rope: 2,
+  });
+  assert.equal(scene.crafting.craft('wooden_axe').ok, true);
+  assert.equal(
+    scene.crafting.craft('campfire', {
+      player: scene.player,
+      entities: scene.entities,
+      colliders: scene.colliders,
+      interactables: scene.interactables,
+    }).ok,
+    true
+  );
+
+  const cell = scene.construction.snapToGrid(scene.player.x + 60, scene.player.y);
+  assert.equal(
+    scene.construction.placePiece('wooden_foundation', cell.gridX, cell.gridY, 0, {
+      player: scene.player,
+      entities: scene.entities,
+      colliders: scene.colliders,
+      interactables: scene.interactables,
+      structural: scene.structural,
+      worldBounds: game.config.worldBounds,
+    }).ok,
+    true
+  );
+  assert.equal(
+    scene.construction.placePiece('wooden_door', cell.gridX, cell.gridY, 180, {
+      player: scene.player,
+      entities: scene.entities,
+      colliders: scene.colliders,
+      interactables: scene.interactables,
+      structural: scene.structural,
+      worldBounds: game.config.worldBounds,
+    }).ok,
+    true
+  );
+
+  scene.survival.health = 77;
+  scene.storm.remainingSeconds = 42;
+
+  nowMs += 16;
+  game.loop.step(nowMs);
+
+  // Pause & click SAVE GAME button
+  listeners.pointerdown?.({
+    clientX: scene._topBarRects.pause.x + 10,
+    clientY: scene._topBarRects.pause.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  assert.equal(game.loop.isPaused, true);
+
+  listeners.pointerdown?.({
+    clientX: scene._pauseHitboxes.save.x + 10,
+    clientY: scene._pauseHitboxes.save.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  assert.equal(game.saveSystem.hasSave(), true);
+
+  // Return to TitleScene and click CONTINUE
+  listeners.pointerdown?.({
+    clientX: scene._pauseHitboxes.menu.x + 10,
+    clientY: scene._pauseHitboxes.menu.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'title');
+
+  const title = game.scenes.currentScene;
+  assert.ok(title.continueRect);
+  listeners.pointerdown?.({
+    clientX: title.continueRect.x + 10,
+    clientY: title.continueRect.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'shelter');
+
+  const restored = game.scenes.currentScene;
+  assert.ok(restored.survival.health >= 76 && restored.survival.health <= 79);
+  assert.equal(restored.inventory.getTool('axe').name, 'Wooden Axe');
+  assert.equal(restored.construction.placedPieces.length, 2);
+  assert.equal(restored.entities.queryByTag('campfire').length, 2); // 1 wilderness + 1 crafted
+  assert.ok(Math.abs(restored.storm.remainingSeconds - 42) < 1);
+
+  game.destroy();
+});
+
+test('Final QA: End-to-end gameplay cycle (Menu -> Gather -> Craft -> Build -> Storm -> Victory) and PWA integrity', () => {
+  const ctx = createMockCanvasContext();
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    focus: () => {},
+  };
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  // 1. Main menu -> launch short-timer run into ShelterScene
+  game.start();
+  assert.equal(game.scenes.currentName, 'title');
+  game.scenes.switchTo('shelter', {
+    difficultyId: 'normal',
+    preparationDuration: 2,
+    stormDuration: 2,
+  });
+  const scene = game.scenes.currentScene;
+
+  // 2. Gather wood, craft planks, build sheltered foundation + walls + roof
+  scene.inventory.equipTool('axe');
+  const tree = new TreeProp(scene.player.x + 28, scene.player.y, 1, 'pine');
+  scene.gathering.setNodes([tree]);
+  assert.equal(scene.gathering.tryStartGather(scene.player, tree), true);
+  scene.gathering.update(1.0, {});
+  assert.ok(scene.inventory.getCount('wood') >= 5);
+
+  assert.equal(scene.crafting.craft('wooden_planks').ok, true);
+  scene.inventory.addBundle({ wooden_planks: 8, leaves: 4 });
+
+  const c = scene.construction.snapToGrid(scene.player.x, scene.player.y);
+  const buildCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+    structural: scene.structural,
+    worldBounds: game.config.worldBounds,
+  };
+  assert.equal(scene.construction.placePiece('wooden_foundation', c.gridX, c.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('roof_panel', c.gridX, c.gridY, 0, buildCtx).ok, true);
+
+  // 3. Advance through preparation into active storm and survive to Victory
+  for (let i = 0; i < 95; i += 1) {
+    nowMs += 50;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'ended');
+  assert.equal(scene.survival.isAlive, true);
+  assert.ok(scene._endHitboxes.primary);
+
+  game.destroy();
+
+  // 4. Verify PWA manifest.webmanifest, index.html links, and sw.js precache list
+  const root = path.resolve(process.cwd());
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'));
+  assert.equal(manifest.display, 'standalone');
+  assert.equal(manifest.start_url, './index.html');
+  assert.ok(fs.existsSync(path.join(root, manifest.icons[0].src)));
+
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert.match(html, /manifest\.webmanifest/);
+  assert.match(html, /assets\/icon\.svg/);
+
+  const swSource = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
+  const match = swSource.match(/PRECACHE_URLS\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(match, 'sw.js must define PRECACHE_URLS');
+  const urls = [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  assert.ok(urls.length >= 30);
+  for (const rel of urls) {
+    const clean = rel === './' ? 'index.html' : rel.replace(/^\.\//, '');
+    assert.ok(fs.existsSync(path.join(root, clean)), `Missing precache file: ${rel}`);
+  }
 });

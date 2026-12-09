@@ -19,11 +19,14 @@ export class TitleScene extends BaseScene {
     this.nextLightningIn = 3.5;
 
     this.buttonHovered = false;
+    this.continueHovered = false;
     this.settingsHovered = false;
     this.buttonRect = { x: 480, y: 472, width: 320, height: 54 };
+    this.continueRect = null;
     this.settingsButtonRect = { x: 540, y: 540, width: 200, height: 42 };
     this.selectedDifficulty = 'hard';
     this.diffRects = [];
+    this._savedRun = null;
   }
 
   onEnter(params, context) {
@@ -31,6 +34,7 @@ export class TitleScene extends BaseScene {
     this.lightningAlpha = 0;
     this.nextLightningIn = 2.8;
     this.settingsModal.close();
+    this._savedRun = context.saveSystem?.loadRaw() ?? null;
     this.selectedDifficulty =
       params?.difficultyId ?? context.config.defaultDifficulty ?? 'hard';
     this.entities.clear();
@@ -108,7 +112,26 @@ export class TitleScene extends BaseScene {
       pointer.y >= sBtn.y &&
       pointer.y <= sBtn.y + sBtn.height;
 
+    const cBtn = this.continueRect;
+    this.continueHovered =
+      Boolean(cBtn) &&
+      pointer.inside &&
+      pointer.x >= cBtn.x &&
+      pointer.x <= cBtn.x + cBtn.width &&
+      pointer.y >= cBtn.y &&
+      pointer.y <= cBtn.y + cBtn.height;
+
     if (pointer.wasPressed && pointer.inside) {
+      if (this.continueHovered && this._savedRun) {
+        context.audio?.play('ui_click');
+        context.scenes.switchTo(
+          'shelter',
+          { difficultyId: this._savedRun.difficultyId, saveData: this._savedRun },
+          0.45
+        );
+        return;
+      }
+
       if (this.settingsHovered) {
         context.audio?.play('ui_click');
         this.settingsModal.open();
@@ -283,9 +306,31 @@ export class TitleScene extends BaseScene {
     ctx.font = '500 13.5px "Segoe UI", system-ui, sans-serif';
     ctx.fillText(activeDiff.summary, w / 2, pillY + 72);
 
-    // Primary CTA: ENTER SHELTER (dynamically centered for portrait & landscape)
+    // Primary CTA: ENTER SHELTER (plus CONTINUE SAVED GAME when a save exists)
     const btnW = Math.min(320, w - 60);
-    const btn = { x: w / 2 - btnW / 2, y: pillY + 110, width: btnW, height: 54 };
+    let nextCtaY = pillY + 104;
+
+    if (this._savedRun) {
+      const cBtn = { x: w / 2 - btnW / 2, y: nextCtaY, width: btnW, height: 48 };
+      this.continueRect = cBtn;
+      ctx.fillStyle = this.continueHovered ? '#235943' : '#184030';
+      ctx.strokeStyle = this.continueHovered ? palette.success : '#489974';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(cBtn.x, cBtn.y, cBtn.width, cBtn.height, 9);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = palette.textPrimary;
+      ctx.font = '700 15px "Segoe UI", system-ui, sans-serif';
+      const diffLbl = String(this._savedRun.difficultyId ?? 'hard').toUpperCase();
+      ctx.fillText(`CONTINUE (${diffLbl})`, w / 2, cBtn.y + 30);
+      nextCtaY += 58;
+    } else {
+      this.continueRect = null;
+    }
+
+    const btn = { x: w / 2 - btnW / 2, y: nextCtaY, width: btnW, height: 50 };
     this.buttonRect = btn;
     const ctaPulse = this.buttonHovered ? 1.02 : 1;
     ctx.save();
@@ -300,12 +345,12 @@ export class TitleScene extends BaseScene {
     ctx.stroke();
 
     ctx.fillStyle = palette.textPrimary;
-    ctx.font = '700 18px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('ENTER SHELTER', 0, 6);
+    ctx.font = '700 17px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(this._savedRun ? 'NEW GAME' : 'ENTER SHELTER', 0, 6);
     ctx.restore();
 
     // Secondary CTA: SETTINGS [S]
-    const sBtn = { x: w / 2 - 100, y: btn.y + 68, width: 200, height: 42 };
+    const sBtn = { x: w / 2 - 100, y: btn.y + 62, width: 200, height: 40 };
     this.settingsButtonRect = sBtn;
     ctx.fillStyle = this.settingsHovered ? 'rgba(30, 48, 72, 0.92)' : 'rgba(14, 22, 36, 0.85)';
     ctx.strokeStyle = this.settingsHovered ? palette.accentCyan : 'rgba(142, 165, 192, 0.38)';

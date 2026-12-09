@@ -1,41 +1,66 @@
-# Storm Shelter (Phase 1 — Game Foundation)
+# Storm Shelter
 
-A 2D HTML5 Canvas game built with modular ES6 JavaScript systems, responsive DPR-aware scaling, and a `requestAnimationFrame` fixed/variable-step game loop.
+A 2D HTML5 Canvas wilderness survival and shelter-building game built with zero-dependency ES6 modules, adaptive portrait/landscape scaling, procedural Web Audio synthesis, LocalStorage save/load, and offline PWA support.
 
-## Project Structure
+## Features
 
-- `index.html` — Canvas host shell and entry module script
-- `styles/main.css` — Responsive viewport layout and canvas framing
-- `src/main.js` — Application bootstrap and global error guard
-- `src/config/gameConfig.js` — Logical resolution, timing, palette, and gameplay constants
-- `src/core/GameLoop.js` — `requestAnimationFrame` loop with clamped delta time, fixed-step accumulator, FPS metrics, and pause/visibility handling
-- `src/core/CanvasScaler.js` — Responsive aspect-ratio scaling, HiDPI backing store sizing, and client-to-logical coordinate mapping
-- `src/core/Game.js` — Top-level orchestrator wiring loop, scaler, input, assets, camera, and scenes
-- `src/systems/EventBus.js` — Lightweight pub/sub event bus
-- `src/systems/InputManager.js` — Unified keyboard and pointer input with per-frame edge states
-- `src/systems/SceneManager.js` — Scene registry, lifecycle hooks, and fade transitions
-- `src/systems/AssetManager.js` — Asynchronous asset loader and cache
-- `src/systems/EntityManager.js` — Deferred-safe entity registry, tag queries, update/render pipeline
-- `src/systems/Camera2D.js` — Smooth-follow 2D camera with bounds clamping and screen shake
-- `src/entities/Entity.js` — Base entity class
-- `src/entities/WeatherParticle.js` — Procedural rain/ash storm particle
-- `src/scenes/BaseScene.js` — Shared scene interface
-- `src/scenes/TitleScene.js` — Atmospheric Phase 1 title screen
-- `src/scenes/ShelterScene.js` — Interactive Phase 1 shelter foundation scene with debug telemetry
-- `tests/systems.test.js` — Automated unit tests (`node --test`)
+- **Top-Down 3200×2200 Wilderness**: Explore forests, bushes, boulder clusters, muddy terrain, two ponds, an Abandoned Ranger Cabin, an Old Fuel Garage, South Relay Ruins, and the Main Storm Shelter with live minimap and cached static ground rendering.
+- **Resource Gathering & Tool Progression**: Chop trees for **Wood** (requires **Hatchet / Wooden Axe**), mine rocks for **Stone** (requires **Pickaxe / Stone Hammer**), forage bushes for **Leaves** and **Berries**, harvest wild reeds for **Plant Fibers**, and collect **Water** from pond shorelines or **Rainwater Collectors**.
+- **Crafting Workbench**: Craft **Wooden Axe**, **Stone Hammer**, **Rope**, **Wooden Planks**, **Campfire**, **Rainwater Collector**, and **Repair Tools** with material validation and atomic deduction.
+- **Grid-Snapped Shelter Construction & Structural Physics**: Build **Foundations**, rotatable **Wooden Walls**, openable **Wooden Doors**, **Roof Panels**, and **Reinforcement Supports**. Directional wind pressure, heavy rainfall, roof leaks, pond overflow flooding, and falling debris stress weak/unsupported structures while strong reinforced shelters endure.
+- **Dynamic Weather & Storm Countdown**: Smooth transitions across **Sunny**, **Cloudy**, **Light Rain**, **Heavy Rain**, **Strong Winds**, and **Thunderstorm** with shifting wind direction, moving trees, flying leaves, lightning flashes, reduced visibility, and pause-safe countdown stages.
+- **Survival & Difficulty Modes**: Manage **Health**, **Hunger**, **Thirst**, **Energy**, and **Stamina** across **Easy**, **Normal**, and **Hard** *(default)* difficulties.
+- **Cross-Platform, Audio & Offline PWA**: Supports desktop keyboard/mouse (including wheel cycling & right-click rotation), mobile multitouch virtual joystick (`portrait` & `landscape` adaptive layouts), procedural Web Audio sound & ambience, LocalStorage save/load, and offline Service Worker caching.
 
-## Running Locally
+## Setup & Running Locally
 
-Because the project uses native ES modules (`<script type="module">`), serve the directory over HTTP:
+Because the game uses native ES modules (`<script type="module">`) and a Service Worker (`./sw.js`), serve the folder over HTTP:
 
 ```bash
 python -m http.server 8080
 ```
 
-Then open `http://localhost:8080` in your browser.
+Open `http://localhost:8080` in Chrome, Safari, Edge, or Firefox (or install directly as a standalone PWA from your browser's address bar / mobile share menu). Once cached, the game runs offline.
 
-## Running Tests
+### Running Tests
 
 ```bash
-npm test
+node --test tests/systems.test.js
 ```
+
+## Controls
+
+### Desktop (Keyboard & Mouse)
+- **Move / Sprint**: `WASD` or `Arrow` keys + hold `Shift`
+- **Gather / Open Door / Interact**: `E` or Click highlighted target
+- **Tools / Build Pieces**: `1`–`5` or Mouse Wheel
+- **Crafting Workbench**: `C`
+- **Build Mode**: `B` (`Q` or Right-Click to rotate, Left-Click or `Space` to place)
+- **Repair Nearby Structure**: `F`
+- **Survival Bag (Inventory)**: `I`
+- **Eat Berries / Drink Water / Rest**: `H` / `J` / `K`
+- **Cycle Weather Preview**: `T` | **Storm Squall Test**: `R`
+- **Pause / Resume**: `P` or `Escape` | **Debug Telemetry**: `F3` / `Tab`
+
+### Mobile & Touch
+- **Virtual Thumbstick**: Drag in the lower-left area to steer (auto-enables on touch or toggle via `V` / Settings)
+- **Action Buttons**: Hold **`RUN`** to sprint, tap **`ACT`** to gather or open doors
+- **HUD Pills**: Tap **`BAG`**, **`PAUSE`**, **`CRAFT`**, **`BUILD`**, **`EAT`**, **`DRINK`**, **`REST`**, **`ROT`**, **`PLACE`**, and **`REPAIR`**
+
+## Gameplay Guide
+
+1. **Choose Difficulty** on the Main Menu (**Hard** is default; **Easy** and **Normal** adjust prep duration, resource yields, and storm intensity) or click **`CONTINUE`** to resume a saved run.
+2. **Prepare Before the Storm Hits**: Gather **Wood**, **Stone**, **Fibers**, **Leaves**, **Berries**, and **Water** while watching the top-center countdown timer.
+3. **Craft Tools & Build**: Open **`CRAFT [C]`** to make **Wooden Planks**, **Rope**, **Wooden Axe**, **Stone Hammer**, and **Campfires/Collectors**, then switch to **`BUILD [B]`** to lay Foundations, Walls, a Door, Reinforcement Supports, and Roof Panels.
+4. **Survive the Tempest**: Keep your shelter repaired (`F`), stay sheltered during thunderstorms to avoid hypothermia/debris hits, manage hunger/thirst/energy (`H`/`J`/`K`), and endure until the storm clears!
+
+## Project Structure
+
+- `index.html`, `manifest.webmanifest`, `sw.js`, `assets/icon.svg`, `styles/main.css` — Host shell, PWA metadata, offline cache worker, and responsive styling
+- `src/main.js`, `src/config/gameConfig.js` — Application entry point, worker registration, and central game/difficulty/weather/recipe config
+- `src/core/` — `Game.js`, `GameLoop.js`, `CanvasScaler.js`
+- `src/systems/` — `EventBus.js`, `InputManager.js`, `VirtualJoystick.js`, `SceneManager.js`, `AssetManager.js`, `EntityManager.js`, `Camera2D.js`, `CollisionSystem.js`, `InventorySystem.js`, `GatheringSystem.js`, `CraftingSystem.js`, `ConstructionSystem.js`, `StructuralSystem.js`, `StormSystem.js`, `WeatherSystem.js`, `StormPhysicsSystem.js`, `SurvivalSystem.js`, `AudioSystem.js`, `SettingsSystem.js`, `SaveSystem.js`
+- `src/entities/` — `Entity.js`, `Survivor.js`, `WeatherParticle.js`, `WorldProp.js`, `CraftedStructure.js`, `ShelterPiece.js`
+- `src/world/` — `WildernessWorld.js`
+- `src/scenes/` & `src/ui/` — `BaseScene.js`, `TitleScene.js`, `ShelterScene.js`, `SettingsModal.js`
+- `tests/systems.test.js` — Automated unit, integration, and end-to-end QA test suite

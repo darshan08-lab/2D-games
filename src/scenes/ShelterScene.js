@@ -65,9 +65,10 @@ export class ShelterScene extends BaseScene {
     this._survivalActionRects = { eat: null, drink: null, rest: null };
     this._topBarRects = { bag: null, pause: null };
     this._inventoryHitboxes = { closeRect: null, eatRect: null, drinkRect: null, toolRects: [] };
-    this._pauseHitboxes = { resume: null, settings: null, restart: null, menu: null };
+    this._pauseHitboxes = { resume: null, save: null, settings: null, restart: null, menu: null };
     this._endHitboxes = { primary: null, secondary: null, tertiary: null };
     this._stormGustTimer = 22;
+    this._autoSaveTimer = 20;
     this._lightningTimer = 7;
     this._buildUiHitboxes = {
       pieceRects: [],
@@ -177,6 +178,13 @@ export class ShelterScene extends BaseScene {
       )
     );
 
+    this._autoSaveTimer = 20;
+
+    if (params?.saveData && context.saveSystem) {
+      context.saveSystem.applyToScene(this, params.saveData, context.config);
+      this._showToast('Saved Game Loaded!');
+    }
+
     this._applySettings(context);
     context.camera.centerOn(this.player.x, this.player.y);
     this.construction.aimInFrontOfPlayer(this.player);
@@ -248,15 +256,23 @@ export class ShelterScene extends BaseScene {
       const lx = input.pointer.x;
       const ly = input.pointer.y;
       if (this._hitRect(lx, ly, this._pauseHitboxes.resume)) {
+        context.audio?.play('ui_click');
         loop.resume();
         this.storm?.resume();
+      } else if (this._hitRect(lx, ly, this._pauseHitboxes.save)) {
+        context.audio?.play('ui_click');
+        const saved = context.saveSystem?.saveScene(this);
+        if (saved) this._showToast(saved.message);
       } else if (this._hitRect(lx, ly, this._pauseHitboxes.settings)) {
+        context.audio?.play('ui_click');
         this.settingsModal.open();
       } else if (this._hitRect(lx, ly, this._pauseHitboxes.restart)) {
+        context.audio?.play('ui_click');
         loop.resume();
         this.storm?.resume();
         scenes.switchTo('shelter', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.35);
       } else if (this._hitRect(lx, ly, this._pauseHitboxes.menu)) {
+        context.audio?.play('ui_click');
         loop.resume();
         this.storm?.resume();
         scenes.switchTo('title', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.4);
@@ -611,6 +627,14 @@ export class ShelterScene extends BaseScene {
       sheltered: shelterStatus.sheltered,
       active: !loop.isPaused && (this.survival?.isAlive ?? true),
     });
+
+    if (this.survival?.isAlive && !loop.isPaused && context.saveSystem) {
+      this._autoSaveTimer -= dt;
+      if (this._autoSaveTimer <= 0) {
+        this._autoSaveTimer = 20;
+        context.saveSystem.saveScene(this);
+      }
+    }
 
     const lookTarget = {
       x: this.player.x + this.player.vx * 0.16,
@@ -2311,8 +2335,8 @@ export class ShelterScene extends BaseScene {
 
   _renderPauseOverlay(ctx, w, h, palette, context) {
     const pointer = context?.input?.pointer;
-    const panelW = 360;
-    const panelH = 310;
+    const panelW = Math.min(360, w - 32);
+    const panelH = 362;
     const px = w / 2 - panelW / 2;
     const py = h / 2 - panelH / 2;
 
@@ -2341,13 +2365,15 @@ export class ShelterScene extends BaseScene {
     const btnH = 42;
     const bx = px + 28;
     const resume = { x: bx, y: py + 82, w: btnW, h: btnH };
-    const settings = { x: bx, y: py + 134, w: btnW, h: btnH };
-    const restart = { x: bx, y: py + 186, w: btnW, h: btnH };
-    const menu = { x: bx, y: py + 238, w: btnW, h: btnH };
-    this._pauseHitboxes = { resume, settings, restart, menu };
+    const save = { x: bx, y: py + 134, w: btnW, h: btnH };
+    const settings = { x: bx, y: py + 186, w: btnW, h: btnH };
+    const restart = { x: bx, y: py + 238, w: btnW, h: btnH };
+    const menu = { x: bx, y: py + 290, w: btnW, h: btnH };
+    this._pauseHitboxes = { resume, save, settings, restart, menu };
 
     const specs = [
       { rect: resume, label: 'RESUME [P / ESC]', accent: palette.success },
+      { rect: save, label: 'SAVE GAME', accent: palette.accentCyan },
       { rect: settings, label: 'SETTINGS', accent: palette.accentCyan },
       { rect: restart, label: 'RESTART RUN', accent: palette.warmLantern },
       { rect: menu, label: 'MAIN MENU [M]', accent: palette.danger },
