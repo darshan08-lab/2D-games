@@ -19,6 +19,7 @@ import { StructuralSystem } from '../src/systems/StructuralSystem.js';
 import { StormSystem } from '../src/systems/StormSystem.js';
 import { WeatherSystem } from '../src/systems/WeatherSystem.js';
 import { StormPhysicsSystem } from '../src/systems/StormPhysicsSystem.js';
+import { SurvivalSystem } from '../src/systems/SurvivalSystem.js';
 import { Game } from '../src/core/Game.js';
 import { Entity } from '../src/entities/Entity.js';
 import { Survivor } from '../src/entities/Survivor.js';
@@ -725,7 +726,7 @@ test('Desktop hotkeys/clicks and mobile virtual ACT button trigger tool switch a
     nowMs += 40;
     game.loop.step(nowMs);
   }
-  assert.ok(scene.inventory.getCount('fiber') >= 3);
+  assert.ok(scene.inventory.getCount('fiber') >= 2);
 
   game.destroy();
 });
@@ -1608,4 +1609,156 @@ test('StormPhysicsSystem models directional wind pressure, wall failure, roof le
   }
   assert.equal(hazard.impacted, true);
   assert.ok(player.stamina < 100);
+});
+
+test('SurvivalSystem manages health, hunger, thirst, energy, stamina coupling, and eat/drink/rest recovery', () => {
+  const events = new EventBus();
+  const inventory = new InventorySystem(events);
+  const survival = new SurvivalSystem(inventory, events, { difficultyId: 'normal' });
+  const weather = new WeatherSystem(events);
+  const player = new Survivor(100, 100, { walkBounds: { minX: 0, maxX: 800, minY: 0, maxY: 800 } });
+
+  // Time + thunderstorm exposure drains hunger, thirst, energy, and health
+  weather.setCondition('thunderstorm', true);
+  for (let i = 0; i < 40; i += 1) {
+    survival.update(0.25, { player, weather, sheltered: false, nearCampfire: false });
+  }
+  assert.ok(survival.hunger < 95);
+  assert.ok(survival.thirst < 94);
+  assert.ok(survival.energy < 95);
+  assert.ok(survival.health < 95);
+
+  // Eat Berries and Drink Water recover hunger, thirst, health, energy, and stamina
+  inventory.addBundle({ berries: 1, water: 1 });
+  player.stamina = 60;
+  const hBefore = survival.hunger;
+  const hpBefore = survival.health;
+  assert.equal(survival.eatFood(player, {}).ok, true);
+  assert.ok(survival.hunger > hBefore);
+  assert.ok(survival.health > hpBefore);
+  assert.equal(inventory.getCount('berries'), 0);
+
+  const tBefore = survival.thirst;
+  assert.equal(survival.drinkWater(player, {}).ok, true);
+  assert.ok(survival.thirst > tBefore);
+  assert.equal(inventory.getCount('water'), 0);
+
+  // Resting inside shelter/campfire recovers energy, stamina, and health; moving stops rest
+  survival.energy = 20;
+  survival.health = 70;
+  survival.hunger = 80;
+  survival.thirst = 80;
+  assert.equal(survival.toggleRest(player), true);
+  for (let i = 0; i < 16; i += 1) {
+    survival.update(0.25, { player, weather, sheltered: true, nearCampfire: true });
+  }
+  assert.ok(survival.energy > 80);
+  assert.ok(survival.health > 80);
+
+  // Low energy slows stamina regeneration multiplier
+  survival.isResting = false;
+  survival.energy = 10;
+  survival.update(0.1, { player, weather, sheltered: false, nearCampfire: false });
+  assert.ok(player.staminaRegenMultiplier < 0.7);
+
+  // Lethal damage triggers death cleanly
+  let died = false;
+  events.on('survival:died', () => { died = true; });
+  assert.equal(survival.applyDamage(200, 'Test Injury', { player }), true);
+  assert.equal(survival.isAlive, false);
+  assert.equal(died, true);
+});
+
+test('Easy, Normal, and Hard difficulties scale prep time, resources, and storm intensity (Hard default)', () => {
+  const ctx = createMockCanvasContext();
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    focus: () => {},
+  };
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.start();
+  // Default difficulty on TitleScene must be Hard
+  assert.equal(game.scenes.currentScene.selectedDifficulty, 'hard');
+
+  const results = {};
+  for (const diffId of ['easy', 'normal', 'hard']) {
+    game.scenes.switchTo('shelter', { difficultyId: diffId });
+    const scene = game.scenes.currentScene;
+
+    // Harvest 1 pine tree (base 3 wood) with Hatchet to verify resource yield scaling
+    scene.inventory.equipTool('axe');
+    const pine = new TreeProp(scene.player.x + 28, scene.player.y, 1, 'pine');
+    scene.gathering.setNodes([pine]);
+    const woodBefore = scene.inventory.getCount('wood');
+    assert.equal(scene.gathering.tryStartGather(scene.player, pine), true);
+    scene.gathering.update(1.0, {});
+
+    results[diffId] = {
+      difficultyId: scene.difficulty.id,
+      prepDuration: scene.storm.preparationDuration,
+      startingBerries: woodBefore === 4 ? 3 : woodBefore === 2 ? 1 : 0,
+      woodHarvested: scene.inventory.getCount('wood') - woodBefore,
+      stormIntensity: scene.stormPhysics.intensityMultiplier,
+      drainMult: scene.survival.difficulty.survivalDrainMultiplier,
+      respawnDuration: pine.respawnDuration,
+    };
+  }
+
+  // Easy > Normal > Hard prep duration and resource yields
+  assert.ok(results.easy.prepDuration > results.normal.prepDuration);
+  assert.ok(results.normal.prepDuration > results.hard.prepDuration);
+  assert.ok(results.easy.woodHarvested > results.normal.woodHarvested);
+  assert.ok(results.normal.woodHarvested > results.hard.woodHarvested);
+
+  // Hard > Normal > Easy storm intensity, drain multiplier, and respawn time
+  assert.ok(results.hard.stormIntensity > results.normal.stormIntensity);
+  assert.ok(results.normal.stormIntensity > results.easy.stormIntensity);
+  assert.ok(results.hard.drainMult > results.normal.drainMult);
+  assert.ok(results.hard.respawnDuration > results.easy.respawnDuration);
+
+  // Verify TitleScene difficulty switching via Digit1 -> Easy and launching preserves Easy
+  game.scenes.switchTo('title');
+  game.input.pressKey('Digit1');
+  nowMs += 16;
+  game.loop.step(nowMs);
+  game.input.releaseKey('Digit1');
+  assert.equal(game.scenes.currentScene.selectedDifficulty, 'easy');
+
+  // Test KeyH/KeyJ/KeyK shortcuts in ShelterScene
+  game.scenes.switchTo('shelter', { difficultyId: 'easy' });
+  const easyScene = game.scenes.currentScene;
+  easyScene.survival.hunger = 50;
+  easyScene.survival.thirst = 50;
+  game.input.pressKey('KeyH');
+  game.input.pressKey('KeyJ');
+  game.input.pressKey('KeyK');
+  nowMs += 16;
+  game.loop.step(nowMs);
+  assert.ok(easyScene.survival.hunger > 70);
+  assert.ok(easyScene.survival.thirst > 70);
+  assert.equal(easyScene.survival.isResting, true);
+
+  game.destroy();
 });

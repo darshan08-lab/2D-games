@@ -10,6 +10,7 @@ import { StructuralSystem } from '../systems/StructuralSystem.js';
 import { StormSystem } from '../systems/StormSystem.js';
 import { WeatherSystem } from '../systems/WeatherSystem.js';
 import { StormPhysicsSystem } from '../systems/StormPhysicsSystem.js';
+import { SurvivalSystem } from '../systems/SurvivalSystem.js';
 
 /**
  * Interactive Storm Shelter scene featuring wilderness exploration, resource gathering,
@@ -29,6 +30,8 @@ export class ShelterScene extends BaseScene {
     this.storm = null;
     this.weather = null;
     this.stormPhysics = null;
+    this.survival = null;
+    this.difficulty = null;
     this._weatherManualMode = false;
     this.colliders = [];
     this.interactables = [];
@@ -54,6 +57,7 @@ export class ShelterScene extends BaseScene {
     this._craftToggleRect = null;
     this._buildToggleRect = null;
     this._repairButtonRect = null;
+    this._survivalActionRects = { eat: null, drink: null, rest: null };
     this._stormGustTimer = 22;
     this._lightningTimer = 7;
     this._buildUiHitboxes = {
@@ -82,9 +86,19 @@ export class ShelterScene extends BaseScene {
 
     const worldBounds = context.config.worldBounds;
     const playerCfg = context.config.player;
+    const diffId = params?.difficultyId ?? context.config.defaultDifficulty ?? 'hard';
+    this.difficulty =
+      context.config.difficulties?.[diffId] ?? context.config.difficulties.hard;
 
     this.inventory = new InventorySystem(context.events, context.config.tools);
-    this.gathering = new GatheringSystem(this.inventory, context.events);
+    if (this.difficulty?.startingResources) {
+      this.inventory.addBundle(this.difficulty.startingResources);
+    }
+
+    this.gathering = new GatheringSystem(this.inventory, context.events, {
+      yieldMultiplier: this.difficulty.resourceYieldMultiplier,
+      respawnMultiplier: this.difficulty.nodeRespawnMultiplier,
+    });
     this.crafting = new CraftingSystem(this.inventory, context.events, context.config.recipes);
     this.structural = new StructuralSystem(
       this.inventory,
@@ -97,10 +111,11 @@ export class ShelterScene extends BaseScene {
       context.config.buildingPieces,
       { ...context.config.construction, structural: this.structural }
     );
-    this.storm = new StormSystem(context.events, context.config.storm);
-    if (params?.preparationDuration || params?.stormDuration) {
-      this.storm.reset(params.preparationDuration, params.stormDuration);
-    }
+    this.storm = new StormSystem(context.events, {
+      ...context.config.storm,
+      preparationDuration: params?.preparationDuration ?? this.difficulty.preparationDuration,
+      stormDuration: params?.stormDuration ?? this.difficulty.stormDuration,
+    });
     this.weather = new WeatherSystem(context.events, context.config.weather, {
       viewportWidth: context.config.logicalWidth,
       viewportHeight: context.config.logicalHeight,
@@ -108,6 +123,10 @@ export class ShelterScene extends BaseScene {
     });
     this._weatherManualMode = false;
     this.weather.setCondition(this.storm.getTargetWeatherCondition(), true);
+    this.survival = new SurvivalSystem(this.inventory, context.events, {
+      difficulty: this.difficulty,
+      survivalConfig: context.config.survival,
+    });
 
     this._stormGustTimer = 22;
     this._lightningTimer = 7;
@@ -117,7 +136,9 @@ export class ShelterScene extends BaseScene {
     this.colliders = built.colliders;
     this.shelterBounds = built.shelterBounds;
 
-    this.stormPhysics = new StormPhysicsSystem(this.structural, context.events);
+    this.stormPhysics = new StormPhysicsSystem(this.structural, context.events, {
+      intensityMultiplier: this.difficulty.stormIntensityMultiplier,
+    });
     this.stormPhysics.initEnvironment(built.ponds, this.world.mudZones);
 
     this._buildInteractables(built.resourceNodes);
@@ -159,6 +180,8 @@ export class ShelterScene extends BaseScene {
     this.storm = null;
     this.weather = null;
     this.stormPhysics = null;
+    this.survival = null;
+    this.difficulty = null;
     this.inventory = null;
     this.world = null;
     this.player = null;
@@ -185,6 +208,15 @@ export class ShelterScene extends BaseScene {
 
   update(dt, context) {
     const { input, loop, camera, scenes } = context;
+
+    if (this.survival && !this.survival.isAlive) {
+      if (input.wasKeyPressed('Enter') || input.wasKeyPressed('Space')) {
+        scenes.switchTo('shelter', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.35);
+      } else if (input.wasKeyPressed('KeyM')) {
+        scenes.switchTo('title', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.4);
+      }
+      return;
+    }
 
     if (input.wasKeyPressed('F3') || input.wasKeyPressed('Tab')) {
       this.showDebug = !this.showDebug;
@@ -269,6 +301,27 @@ export class ShelterScene extends BaseScene {
       this._attemptRepairNearest();
     }
 
+    if (this.survival && !this.showCrafting) {
+      if (input.wasKeyPressed('KeyH')) {
+        const res = this.survival.eatFood(this.player, { gathering: this.gathering });
+        this._showToast(res.message);
+      }
+      if (input.wasKeyPressed('KeyJ')) {
+        const res = this.survival.drinkWater(this.player, { gathering: this.gathering });
+        this._showToast(res.message);
+      }
+      if (input.wasKeyPressed('KeyK')) {
+        const resting = this.survival.toggleRest(this.player);
+        this._showToast(
+          resting
+            ? 'Resting: Recovering Energy & Health'
+            : this.player?.isMoving
+              ? 'Stop moving to rest!'
+              : 'Stopped Resting'
+        );
+      }
+    }
+
     // Build mode keyboard controls vs normal tool switching
     if (this.construction?.buildMode && !this.showCrafting) {
       for (let i = 0; i < this.construction.pieces.length; i += 1) {
@@ -345,6 +398,18 @@ export class ShelterScene extends BaseScene {
       this.stormFlash = Math.max(0, this.stormFlash - dt * 1.2);
     }
 
+    const shelterStatus = this.storm
+      ? this.storm.isPlayerSheltered(
+          this.player,
+          this.shelterBounds,
+          this.construction?.placedPieces ?? []
+        )
+      : { sheltered: false, source: 'Exposed' };
+
+    const nearCampfire = this.entities
+      .queryByTag('campfire')
+      .some((cf) => Math.hypot(cf.x - this.player.x, cf.y - this.player.y) <= 105);
+
     const simContext = {
       ...context,
       interactables: this.interactables,
@@ -356,6 +421,9 @@ export class ShelterScene extends BaseScene {
       storm: this.storm,
       weather: this.weather,
       stormPhysics: this.stormPhysics,
+      survival: this.survival,
+      sheltered: shelterStatus.sheltered,
+      nearCampfire,
       placedPieces: this.construction?.placedPieces ?? [],
       showToast: (msg) => this._showToast(msg),
     };
@@ -379,15 +447,20 @@ export class ShelterScene extends BaseScene {
 
     if (!this.showCrafting) {
       this.entities.update(dt, simContext);
+      this.survival?.update(dt, { ...simContext, player: this.player });
       if (this.stormPhysics) {
-        this.stormPhysics.update(dt, simContext);
+        this.stormPhysics.update(dt, { ...simContext, player: this.player });
         if (this.storm?.phase === 'active' && this.construction?.placedPieces.length > 0) {
           this._stormGustTimer -= dt;
           if (this._stormGustTimer <= 0) {
             this._stormGustTimer = 14;
             this.weather?.triggerLightning(0.35);
             camera.shake(7, 0.3);
-            this.structural.applyStormDamage(this.construction.placedPieces, 16, simContext);
+            this.structural.applyStormDamage(
+              this.construction.placedPieces,
+              16 * (this.difficulty?.stormIntensityMultiplier ?? 1),
+              simContext
+            );
           }
         }
       }
@@ -489,6 +562,10 @@ export class ShelterScene extends BaseScene {
     if (context.loop.isPaused) {
       this._renderPauseOverlay(ctx, w, h, palette);
     }
+
+    if (this.survival && !this.survival.isAlive) {
+      this._renderGameOverOverlay(ctx, w, h, palette);
+    }
   }
 
   _attemptCraft(recipeId, context) {
@@ -558,7 +635,23 @@ export class ShelterScene extends BaseScene {
   }
 
   _handlePointerClick(lx, ly, context) {
-    // 1. Check Craft / Build / Repair toggle buttons
+    // 1. Check Survival Quick Action, Repair, Craft & Build toggle buttons
+    if (this._hitRect(lx, ly, this._survivalActionRects.eat) && this.survival) {
+      const res = this.survival.eatFood(this.player, { gathering: this.gathering });
+      this._showToast(res.message);
+      return;
+    }
+    if (this._hitRect(lx, ly, this._survivalActionRects.drink) && this.survival) {
+      const res = this.survival.drinkWater(this.player, { gathering: this.gathering });
+      this._showToast(res.message);
+      return;
+    }
+    if (this._hitRect(lx, ly, this._survivalActionRects.rest) && this.survival) {
+      const resting = this.survival.toggleRest(this.player);
+      this._showToast(resting ? 'Resting: Recovering Energy & Health' : 'Stopped Resting');
+      return;
+    }
+
     if (this._hitRect(lx, ly, this._repairButtonRect)) {
       this._attemptRepairNearest();
       return;
@@ -968,67 +1061,117 @@ export class ShelterScene extends BaseScene {
 
   _renderHud(ctx, w, h, palette, context) {
     const player = this.player;
-    const staminaPct = player ? player.stamina / player.maxStamina : 1;
     const zoneName = this.world && player ? this.world.getZoneAt(player.x, player.y) : 'Wilderness';
+    const diffLabel = this.difficulty?.label ?? 'HARD';
 
     ctx.save();
 
-    // Top-left status, stamina & 8-resource bag panel
-    ctx.fillStyle = 'rgba(10, 16, 26, 0.84)';
+    // Top-left vitals, survival actions & 8-resource bag panel
+    ctx.fillStyle = 'rgba(10, 16, 26, 0.85)';
     ctx.strokeStyle = 'rgba(110, 198, 255, 0.28)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(18, 18, 366, 186, 8);
+    ctx.roundRect(18, 18, 372, 262, 8);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = palette.accentCyan;
-    ctx.font = '600 12px Consolas, monospace';
-    ctx.fillText(`STORM SHELTER // ${zoneName.toUpperCase()}`, 34, 40);
+    ctx.font = '600 11.5px Consolas, monospace';
+    ctx.fillText(`${diffLabel} // ${zoneName.toUpperCase()}`, 32, 38);
 
     ctx.fillStyle = palette.textPrimary;
-    ctx.font = '500 13px "Segoe UI", system-ui, sans-serif';
-    const stateLabel = player ? `${player.animState.toUpperCase()} (${player.facing.toUpperCase()})` : '--';
-    ctx.fillText(`FPS: ${context.loop.fps || '--'}   |   State: ${stateLabel}`, 34, 62);
+    ctx.font = '500 12px "Segoe UI", system-ui, sans-serif';
+    const stateLabel = this.survival?.isResting
+      ? 'RESTING'
+      : player
+        ? `${player.animState.toUpperCase()}${player.isWading ? ' (WADING)' : ''}`
+        : '--';
+    ctx.fillText(`FPS: ${context.loop.fps || '--'}  |  ${stateLabel}`, 32, 57);
 
-    ctx.fillStyle = player?.isExhausted ? palette.danger : palette.textMuted;
-    ctx.font = '600 11px Consolas, monospace';
-    ctx.fillText(
-      player?.isExhausted
-        ? `STAMINA EXHAUSTED (${Math.round(player.stamina)}%)`
-        : `STAMINA ${Math.round(staminaPct * 100)}%`,
-      34,
-      84
-    );
+    // 5 Survival Stat Bars (Health, Hunger, Thirst, Energy, Stamina)
+    const bars = [
+      {
+        label: 'HEALTH',
+        val: this.survival?.health ?? 100,
+        max: this.survival?.maxHealth ?? 100,
+        color: '#e56b6f',
+      },
+      {
+        label: 'HUNGER',
+        val: this.survival?.hunger ?? 100,
+        max: this.survival?.maxHunger ?? 100,
+        color: '#e69b50',
+      },
+      {
+        label: 'THIRST',
+        val: this.survival?.thirst ?? 100,
+        max: this.survival?.maxThirst ?? 100,
+        color: '#6ec6ff',
+      },
+      {
+        label: 'ENERGY',
+        val: this.survival?.energy ?? 100,
+        max: this.survival?.maxEnergy ?? 100,
+        color: '#b894f6',
+      },
+      {
+        label: 'STAMINA',
+        val: player?.stamina ?? 100,
+        max: player?.maxStamina ?? 100,
+        color: player?.isExhausted ? palette.danger : palette.success,
+      },
+    ];
 
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
-    ctx.beginPath();
-    ctx.roundRect(34, 92, 334, 11, 4);
-    ctx.fill();
+    bars.forEach((b, i) => {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const bx = 32 + col * 172;
+      const by = 68 + row * 28;
+      const bw = i === 4 ? 344 : 162;
+      const pct = Math.max(0, Math.min(1, b.val / Math.max(1, b.max)));
 
-    ctx.fillStyle = player?.isExhausted
-      ? palette.danger
-      : player?.isSprinting
-        ? palette.warmLantern
-        : palette.success;
-    ctx.beginPath();
-    ctx.roundRect(34, 92, Math.max(0, 334 * staminaPct), 11, 4);
-    ctx.fill();
+      ctx.fillStyle = palette.textMuted;
+      ctx.font = '600 10px Consolas, monospace';
+      ctx.fillText(`${b.label} ${Math.round(b.val)}%`, bx, by + 9);
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.beginPath();
+      ctx.roundRect(bx, by + 13, bw, 7, 3);
+      ctx.fill();
+
+      ctx.fillStyle = b.color;
+      ctx.beginPath();
+      ctx.roundRect(bx, by + 13, Math.max(0, bw * pct), 7, 3);
+      ctx.fill();
+    });
+
+    // Clickable / tappable Eat [H], Drink [J], Rest [K] buttons
+    const btnY = 156;
+    const btnW = 108;
+    const btnH = 26;
+    const eatRect = { x: 32, y: btnY, w: btnW, h: btnH };
+    const drinkRect = { x: 150, y: btnY, w: btnW, h: btnH };
+    const restRect = { x: 268, y: btnY, w: btnW, h: btnH };
+    this._survivalActionRects = { eat: eatRect, drink: drinkRect, rest: restRect };
+
+    this._renderMiniActionPill(ctx, eatRect, `EAT [H] (${this.inventory?.getCount('berries') ?? 0})`, '#e06377', false);
+    this._renderMiniActionPill(ctx, drinkRect, `DRINK [J] (${this.inventory?.getCount('water') ?? 0})`, '#6ec6ff', false);
+    this._renderMiniActionPill(ctx, restRect, this.survival?.isResting ? 'RESTING...' : 'REST [K]', '#b894f6', Boolean(this.survival?.isResting));
 
     // Resource inventory grid (3 cols x 3 rows)
     if (this.inventory) {
       const keys = Object.keys(context.config.resourceMeta);
-      ctx.font = '600 11.5px Consolas, monospace';
+      ctx.font = '600 11px Consolas, monospace';
       keys.forEach((key, idx) => {
         const meta = context.config.resourceMeta[key];
         const col = idx % 3;
         const row = Math.floor(idx / 3);
-        const rx = 34 + col * 112;
-        const ry = 124 + row * 22;
+        const rx = 32 + col * 114;
+        const ry = 205 + row * 22;
 
         ctx.fillStyle = meta.color;
         ctx.beginPath();
-        ctx.arc(rx + 4, ry - 4, 4, 0, Math.PI * 2);
+        ctx.arc(rx + 4, ry - 4, 3.8, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.fillStyle = palette.textPrimary;
@@ -1740,15 +1883,63 @@ export class ShelterScene extends BaseScene {
     ctx.strokeStyle = 'rgba(110, 198, 255, 0.4)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(18, 214, 620, 146, 8);
+    ctx.roundRect(18, 290, 620, 146, 8);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = '#9cd2ff';
     ctx.font = '400 12px Consolas, monospace';
     lines.forEach((line, index) => {
-      ctx.fillText(line, 32, 238 + index * 21);
+      ctx.fillText(line, 32, 314 + index * 21);
     });
+    ctx.restore();
+  }
+
+  _renderMiniActionPill(ctx, rect, label, accent, active) {
+    ctx.fillStyle = active ? 'rgba(54, 42, 86, 0.92)' : 'rgba(18, 28, 44, 0.9)';
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = active ? 1.8 : 1;
+    ctx.beginPath();
+    ctx.roundRect(rect.x, rect.y, rect.w, rect.h, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#eaf2fb';
+    ctx.font = '700 10.5px Consolas, monospace';
+    ctx.fillText(label, rect.x + rect.w / 2, rect.y + 17);
+    ctx.textAlign = 'left';
+  }
+
+  _renderGameOverOverlay(ctx, w, h, palette) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(6, 8, 14, 0.78)';
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.fillStyle = 'rgba(18, 22, 34, 0.96)';
+    ctx.strokeStyle = palette.danger;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(w / 2 - 200, h / 2 - 86, 400, 172, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = palette.danger;
+    ctx.font = '700 28px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText('SURVIVOR COLLAPSED', w / 2, h / 2 - 26);
+
+    ctx.fillStyle = palette.textPrimary;
+    ctx.font = '500 14px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(
+      `Cause: ${this.survival?.causeOfDeath ?? 'Storm'} (${this.difficulty?.label ?? 'HARD'})`,
+      w / 2,
+      h / 2 + 6
+    );
+
+    ctx.fillStyle = palette.textMuted;
+    ctx.font = '400 13px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText('Press ENTER / SPACE to Retry   |   M for Title', w / 2, h / 2 + 44);
     ctx.restore();
   }
 

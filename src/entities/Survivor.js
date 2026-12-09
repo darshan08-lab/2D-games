@@ -59,6 +59,7 @@ export class Survivor extends Entity {
     this.sprintResumeThreshold = cfg.sprintResumeThreshold;
     this._regenCooldown = 0;
     this.isExhausted = false;
+    this.staminaRegenMultiplier = 1;
 
     this.interactionRange = cfg.interactionRange;
     this.nearestInteractable = null;
@@ -188,7 +189,7 @@ export class Survivor extends Entity {
       if (this._regenCooldown > 0) {
         this._regenCooldown = Math.max(0, this._regenCooldown - dt);
       } else {
-        const regenMultiplier = hasMoveInput ? 1 : 1.25;
+        const regenMultiplier = (hasMoveInput ? 1 : 1.25) * (this.staminaRegenMultiplier ?? 1);
         this.stamina = Math.min(
           this.maxStamina,
           this.stamina + this.staminaRegenPerSec * regenMultiplier * dt

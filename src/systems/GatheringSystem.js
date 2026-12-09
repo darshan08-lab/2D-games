@@ -9,9 +9,11 @@ export class GatheringSystem {
    * @param {import('./InventorySystem.js').InventorySystem} inventory
    * @param {import('./EventBus.js').EventBus | null} [events=null]
    */
-  constructor(inventory, events = null) {
+  constructor(inventory, events = null, options = {}) {
     this.inventory = inventory;
     this.events = events;
+    this.yieldMultiplier = options.yieldMultiplier ?? 1;
+    this.respawnMultiplier = options.respawnMultiplier ?? 1;
 
     this.activeTask = null;
     this.popups = [];
@@ -20,11 +22,26 @@ export class GatheringSystem {
   }
 
   /**
+   * Updates difficulty scaling multipliers for yields and respawn durations.
+   */
+  setDifficultyScaling(yieldMultiplier = 1, respawnMultiplier = 1) {
+    this.yieldMultiplier = yieldMultiplier;
+    this.respawnMultiplier = respawnMultiplier;
+    for (const node of this._registeredNodes) {
+      if (typeof node.respawnDuration === 'number') {
+        node._baseRespawnDuration ??= node.respawnDuration;
+        node.respawnDuration = Math.max(2, node._baseRespawnDuration * this.respawnMultiplier);
+      }
+    }
+  }
+
+  /**
    * Registers resource nodes managed for respawning.
    * @param {Array<object>} nodes
    */
   setNodes(nodes) {
     this._registeredNodes = nodes ?? [];
+    this.setDifficultyScaling(this.yieldMultiplier, this.respawnMultiplier);
   }
 
   /**
@@ -262,6 +279,12 @@ export class GatheringSystem {
 
     const tool = this.inventory.equippedTool;
     const yielded = typeof node.harvest === 'function' ? node.harvest() : {};
+
+    if (this.yieldMultiplier !== 1) {
+      for (const key of Object.keys(yielded)) {
+        yielded[key] = Math.max(1, Math.round(yielded[key] * this.yieldMultiplier));
+      }
+    }
 
     // Apply crafted tool bonus yield (e.g. Wooden Axe +1 Wood, Stone Hammer +1 Stone)
     if (node.requiredTool && tool?.bonusYield) {

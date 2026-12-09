@@ -11,9 +11,10 @@ export class StormPhysicsSystem {
    * @param {import('./StructuralSystem.js').StructuralSystem} structural
    * @param {import('./EventBus.js').EventBus | null} [events=null]
    */
-  constructor(structural, events = null) {
+  constructor(structural, events = null, options = {}) {
     this.structural = structural;
     this.events = events;
+    this.intensityMultiplier = options.intensityMultiplier ?? 1;
 
     this.floodLevel = 0; // Global surface flood intensity [0..1]
     this.floodPools = []; // { x, y, rx, ry, level, isShelterInterior }
@@ -131,7 +132,7 @@ export class StormPhysicsSystem {
     const windVx = weather?.windVx ?? -120;
     const windVy = weather?.windVy ?? 20;
     const rainIntensity = weather?.current?.rainIntensity ?? 0;
-    const baseStormDps = weather?.current?.stormDps ?? 0;
+    const baseStormDps = (weather?.current?.stormDps ?? 0) * this.intensityMultiplier;
 
     // 1. Update flooding levels
     const floodDelta =
@@ -400,7 +401,7 @@ export class StormPhysicsSystem {
     const isSevere = windSpeed >= 300;
 
     if (isSevere && context.player) {
-      this._hazardSpawnTimer -= dt * (windSpeed / 320);
+      this._hazardSpawnTimer -= dt * (windSpeed / 320) * this.intensityMultiplier;
       if (this._hazardSpawnTimer <= 0) {
         this._hazardSpawnTimer = 5.5 + Math.random() * 4.5;
         const angle = Math.random() * Math.PI * 2;
@@ -452,7 +453,11 @@ export class StormPhysicsSystem {
     if (player && !hitRoof && Math.hypot(player.x - h.x, player.y - h.y) <= h.radius + player.radius) {
       player.stamina = Math.max(0, player.stamina - 18);
       context.camera?.shake(8, 0.25);
-      context.gathering?.spawnPopup(player.x, player.y - 32, 'Struck by Debris!', '#e56b6f');
+      if (context.survival) {
+        context.survival.applyDamage(12 * this.intensityMultiplier, 'Falling Storm Debris', context);
+      } else {
+        context.gathering?.spawnPopup(player.x, player.y - 32, 'Struck by Debris!', '#e56b6f');
+      }
     }
 
     this.events?.emit('storm:hazardImpacted', h);
