@@ -95,6 +95,7 @@ export class CollisionSystem {
     const passes = colliders.length > 0 ? 2 : 0;
     for (let pass = 0; pass < passes; pass += 1) {
       for (const col of colliders) {
+        if (col.disabled) continue;
         const res =
           col.type === 'circle'
             ? CollisionSystem.resolveCircleCircle(nextX, nextY, radius, col)

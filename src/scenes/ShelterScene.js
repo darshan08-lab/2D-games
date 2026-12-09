@@ -6,10 +6,11 @@ import { WildernessWorld } from '../world/WildernessWorld.js';
 import { InventorySystem } from '../systems/InventorySystem.js';
 import { GatheringSystem } from '../systems/GatheringSystem.js';
 import { CraftingSystem } from '../systems/CraftingSystem.js';
+import { ConstructionSystem } from '../systems/ConstructionSystem.js';
 
 /**
  * Interactive Storm Shelter scene featuring wilderness exploration, resource gathering,
- * crafting & tool progression, constructed structures, and desktop + mobile UI.
+ * crafting & tool progression, shelter construction, and desktop + mobile UI.
  */
 export class ShelterScene extends BaseScene {
   constructor() {
@@ -20,6 +21,7 @@ export class ShelterScene extends BaseScene {
     this.inventory = null;
     this.gathering = null;
     this.crafting = null;
+    this.construction = null;
     this.colliders = [];
     this.interactables = [];
 
@@ -42,11 +44,19 @@ export class ShelterScene extends BaseScene {
 
     this._hotbarSlotRects = [];
     this._craftToggleRect = null;
+    this._buildToggleRect = null;
+    this._buildUiHitboxes = {
+      pieceRects: [],
+      rotateRect: null,
+      placeRect: null,
+      exitRect: null,
+    };
     this._craftingHitboxes = {
       closeRect: null,
       craftButtonRect: null,
       rowRects: [],
     };
+    this._lastPointerPos = { x: 0, y: 0 };
   }
 
   onEnter(_params, context) {
@@ -65,6 +75,12 @@ export class ShelterScene extends BaseScene {
     this.inventory = new InventorySystem(context.events, context.config.tools);
     this.gathering = new GatheringSystem(this.inventory, context.events);
     this.crafting = new CraftingSystem(this.inventory, context.events, context.config.recipes);
+    this.construction = new ConstructionSystem(
+      this.inventory,
+      context.events,
+      context.config.buildingPieces,
+      context.config.construction
+    );
 
     this.world = new WildernessWorld(worldBounds);
     const built = this.world.populate(this.entities);
@@ -105,6 +121,7 @@ export class ShelterScene extends BaseScene {
     );
 
     context.camera.centerOn(this.player.x, this.player.y);
+    this.construction.aimInFrontOfPlayer(this.player);
   }
 
   onExit(context) {
@@ -114,6 +131,7 @@ export class ShelterScene extends BaseScene {
     this.gathering?.cancelActiveTask();
     this.gathering = null;
     this.crafting = null;
+    this.construction = null;
     this.inventory = null;
     this.world = null;
     this.player = null;
@@ -131,6 +149,20 @@ export class ShelterScene extends BaseScene {
 
     if (input.wasKeyPressed('KeyC')) {
       this.showCrafting = !this.showCrafting;
+      if (this.showCrafting && this.construction?.buildMode) {
+        this.construction.toggleBuildMode(false);
+      }
+    }
+
+    if (input.wasKeyPressed('KeyB') && this.construction) {
+      const active = this.construction.toggleBuildMode();
+      if (active) {
+        this.showCrafting = false;
+        this.construction.aimInFrontOfPlayer(this.player);
+        this._showToast('Build Mode: ON');
+      } else {
+        this._showToast('Build Mode: OFF');
+      }
     }
 
     if (input.wasKeyPressed('KeyV')) {
@@ -141,6 +173,9 @@ export class ShelterScene extends BaseScene {
     if (input.wasKeyPressed('KeyP') || input.wasKeyPressed('Escape')) {
       if (this.showCrafting && input.wasKeyPressed('Escape')) {
         this.showCrafting = false;
+      } else if (this.construction?.buildMode && input.wasKeyPressed('Escape')) {
+        this.construction.toggleBuildMode(false);
+        this._showToast('Build Mode: OFF');
       } else {
         loop.togglePause();
       }
@@ -156,16 +191,43 @@ export class ShelterScene extends BaseScene {
       camera.shake(10, 0.4);
     }
 
-    // Tool switching via number keys 1..4
-    if (this.inventory) {
+    // Build mode keyboard controls vs normal tool switching
+    if (this.construction?.buildMode && !this.showCrafting) {
+      for (let i = 0; i < this.construction.pieces.length; i += 1) {
+        if (input.wasKeyPressed(this.construction.pieces[i].keyCode)) {
+          const piece = this.construction.selectPiece(i);
+          this._showToast(`Selected: ${piece.name}`);
+        }
+      }
+
+      if (input.wasKeyPressed('KeyQ')) {
+        const deg = this.construction.rotate();
+        this._showToast(`Rotated: ${deg}°`);
+      }
+
+      // Pointer hover aims snapped grid cell; otherwise aim ahead of player
+      const pointerMoved =
+        Math.abs(input.pointer.x - this._lastPointerPos.x) > 1 ||
+        Math.abs(input.pointer.y - this._lastPointerPos.y) > 1;
+      if (pointerMoved && input.pointer.inside) {
+        const wp = camera.screenToWorld(input.pointer.x, input.pointer.y);
+        this.construction.aimAtWorld(wp.x, wp.y);
+        this._lastPointerPos = { x: input.pointer.x, y: input.pointer.y };
+      } else if (!this.construction.pointerAimActive || this.player.isMoving) {
+        this.construction.aimInFrontOfPlayer(this.player);
+      }
+
+      if (input.wasKeyPressed('Enter') || input.wasKeyPressed('Space')) {
+        this._attemptPlacePiece(context);
+      }
+    } else if (this.inventory && !this.showCrafting) {
       for (let i = 0; i < this.inventory.tools.length; i += 1) {
         if (input.wasKeyPressed(this.inventory.tools[i].keyCode)) {
-          const tool = this.inventory.tools[i];
-          if (tool.unlocked) {
-            this.inventory.equipTool(i);
+          const tool = this.inventory.equipTool(i);
+          if (this.inventory.tools[i].unlocked) {
             this._showToast(`Equipped: ${tool.name}`);
           } else {
-            this._showToast(`Craft ${tool.name} in Crafting [C] first`);
+            this._showToast(`Craft ${this.inventory.tools[i].name} in Crafting [C] first`);
           }
         }
       }
@@ -186,9 +248,14 @@ export class ShelterScene extends BaseScene {
       }
     }
 
-    // Pointer click/tap on Crafting UI, Tool Hotbar, Craft Toggle, or in-range interactable
+    // Pointer click/tap handling
     if (input.pointer.wasPressed) {
-      this._handlePointerClick(input.pointer.x, input.pointer.y, context);
+      if (this.construction?.buildMode && input.pointer.button === 2) {
+        const deg = this.construction.rotate();
+        this._showToast(`Rotated: ${deg}°`);
+      } else {
+        this._handlePointerClick(input.pointer.x, input.pointer.y, context);
+      }
     }
 
     if (this.toastTimer > 0) {
@@ -206,19 +273,14 @@ export class ShelterScene extends BaseScene {
       inventory: this.inventory,
       gathering: this.gathering,
       crafting: this.crafting,
+      construction: this.construction,
       showToast: (msg) => this._showToast(msg),
     };
 
     if (!this.showCrafting) {
       this.entities.update(dt, simContext);
-    } else {
-      // Keep weather, campfires, collectors, and popups alive while crafting panel is open
-      this.gathering?.update(dt, simContext);
     }
-
-    if (!this.showCrafting) {
-      this.gathering?.update(dt, simContext);
-    }
+    this.gathering?.update(dt, simContext);
 
     const lookTarget = {
       x: this.player.x + this.player.vx * 0.16,
@@ -256,7 +318,17 @@ export class ShelterScene extends BaseScene {
       this._renderDebugColliders(ctx, context.camera);
     }
 
-    this.entities.render(ctx, context);
+    this.entities.render(ctx, { ...context, player: this.player });
+
+    if (this.construction?.buildMode) {
+      this.construction.renderPreview(ctx, {
+        ...context,
+        player: this.player,
+        colliders: this.colliders,
+        worldBounds: context.config.worldBounds,
+      });
+    }
+
     this.gathering?.renderWorldFeedback(ctx);
     this._renderInteractionPrompt(ctx, palette);
 
@@ -267,9 +339,13 @@ export class ShelterScene extends BaseScene {
       ctx.fillRect(0, 0, w, h);
     }
 
-    // Screen-space HUD, hotbar, minimap & crafting panel
+    // Screen-space HUD, hotbar / build bar, minimap & crafting panel
     this._renderHud(ctx, w, h, palette, context);
-    this._renderToolHotbar(ctx, w, h, palette);
+    if (this.construction?.buildMode) {
+      this._renderBuildBar(ctx, w, h, palette, context);
+    } else {
+      this._renderToolHotbar(ctx, w, h, palette);
+    }
     this._renderMinimap(ctx, w, palette, context);
 
     if (this.showCrafting) {
@@ -306,6 +382,30 @@ export class ShelterScene extends BaseScene {
     return res;
   }
 
+  _attemptPlacePiece(context) {
+    if (!this.construction) return null;
+    const res = this.construction.placePiece(
+      this.construction.selectedPiece.id,
+      this.construction.cursorGrid.gridX,
+      this.construction.cursorGrid.gridY,
+      this.construction.rotationDeg,
+      {
+        player: this.player,
+        entities: this.entities,
+        colliders: this.colliders,
+        interactables: this.interactables,
+        worldBounds: context.config.worldBounds,
+      }
+    );
+    if (res.ok) {
+      this._showToast(res.message);
+      this.gathering?.spawnBurst(res.piece.x, res.piece.y, '#deb07a', 8);
+    } else {
+      this._showToast(`Cannot build: ${res.reason}`);
+    }
+    return res;
+  }
+
   _hitRect(lx, ly, rect) {
     return (
       rect &&
@@ -317,9 +417,24 @@ export class ShelterScene extends BaseScene {
   }
 
   _handlePointerClick(lx, ly, context) {
-    // 1. Check Craft toggle button
+    // 1. Check Craft / Build toggle buttons
     if (this._hitRect(lx, ly, this._craftToggleRect)) {
       this.showCrafting = !this.showCrafting;
+      if (this.showCrafting && this.construction?.buildMode) {
+        this.construction.toggleBuildMode(false);
+      }
+      return;
+    }
+
+    if (this._hitRect(lx, ly, this._buildToggleRect) && this.construction) {
+      const active = this.construction.toggleBuildMode();
+      if (active) {
+        this.showCrafting = false;
+        this.construction.aimInFrontOfPlayer(this.player);
+        this._showToast('Build Mode: ON');
+      } else {
+        this._showToast('Build Mode: OFF');
+      }
       return;
     }
 
@@ -344,7 +459,37 @@ export class ShelterScene extends BaseScene {
       return;
     }
 
-    // 3. Check tool hotbar click/tap
+    // 3. If Build Mode is active, handle Build Bar UI & world grid clicks/taps
+    if (this.construction?.buildMode) {
+      for (let i = 0; i < this._buildUiHitboxes.pieceRects.length; i += 1) {
+        if (this._hitRect(lx, ly, this._buildUiHitboxes.pieceRects[i])) {
+          const piece = this.construction.selectPiece(i);
+          this._showToast(`Selected: ${piece.name}`);
+          return;
+        }
+      }
+      if (this._hitRect(lx, ly, this._buildUiHitboxes.rotateRect)) {
+        const deg = this.construction.rotate();
+        this._showToast(`Rotated: ${deg}°`);
+        return;
+      }
+      if (this._hitRect(lx, ly, this._buildUiHitboxes.placeRect)) {
+        this._attemptPlacePiece(context);
+        return;
+      }
+      if (this._hitRect(lx, ly, this._buildUiHitboxes.exitRect)) {
+        this.construction.toggleBuildMode(false);
+        this._showToast('Build Mode: OFF');
+        return;
+      }
+
+      const worldPt = context.camera.screenToWorld(lx, ly);
+      this.construction.aimAtWorld(worldPt.x, worldPt.y);
+      this._attemptPlacePiece(context);
+      return;
+    }
+
+    // 4. Check tool hotbar click/tap
     for (let i = 0; i < this._hotbarSlotRects.length; i += 1) {
       if (this._hitRect(lx, ly, this._hotbarSlotRects[i])) {
         const tool = this.inventory?.tools[i];
@@ -358,7 +503,7 @@ export class ShelterScene extends BaseScene {
       }
     }
 
-    // 4. Check click/tap on highlighted in-range interactable or resource node
+    // 5. Check click/tap on highlighted in-range interactable or resource node
     const target = this.player?.nearestInteractable;
     if (!target) return;
 
@@ -586,7 +731,7 @@ export class ShelterScene extends BaseScene {
 
   _renderInteractionPrompt(ctx, palette) {
     const target = this.player?.nearestInteractable;
-    if (!target) return;
+    if (!target || this.construction?.buildMode) return;
     if (this.gathering?.activeTask?.node === target) return;
 
     let prompt = `[E] ${target.label}`;
@@ -639,6 +784,7 @@ export class ShelterScene extends BaseScene {
     ctx.strokeStyle = 'rgba(229, 107, 111, 0.72)';
     ctx.lineWidth = 1.5;
     for (const col of this.colliders) {
+      if (col.disabled) continue;
       if (col.type === 'circle') {
         if (!camera.isRectVisible(col.x - col.radius, col.y - col.radius, col.radius * 2, col.radius * 2, 32)) {
           continue;
@@ -767,7 +913,9 @@ export class ShelterScene extends BaseScene {
     ctx.fillStyle = palette.textMuted;
     ctx.font = '400 12.5px "Segoe UI", system-ui, sans-serif';
     ctx.fillText(
-      'Move: WASD / Arrows   |   Gather: E / Click   |   Tools: 1-4   |   Craft: C   |   Touch UI: V   |   Debug: F3   |   Pause: P',
+      this.construction?.buildMode
+        ? 'Build Mode: 1-5 Piece   |   Q / Right-Click: Rotate   |   Click / Space: Place   |   B / Esc: Exit Build'
+        : 'Move: WASD / Arrows   |   Gather: E / Click   |   Tools: 1-4   |   Craft: C   |   Build: B   |   Touch UI: V   |   Debug: F3',
       32,
       h - 26
     );
@@ -778,11 +926,11 @@ export class ShelterScene extends BaseScene {
   _renderToolHotbar(ctx, w, h, palette) {
     if (!this.inventory) return;
     const tools = this.inventory.tools;
-    const slotW = 114;
+    const slotW = 110;
     const slotH = 50;
-    const craftBtnW = 104;
-    const gap = 10;
-    const totalW = tools.length * slotW + craftBtnW + tools.length * gap;
+    const actionBtnW = 96;
+    const gap = 8;
+    const totalW = tools.length * slotW + actionBtnW * 2 + (tools.length + 1) * gap;
     const startX = (w - totalW) / 2;
     const y = h - 106;
 
@@ -812,43 +960,146 @@ export class ShelterScene extends BaseScene {
 
       ctx.fillStyle = active ? palette.accentCyan : palette.textMuted;
       ctx.font = '700 11px Consolas, monospace';
-      ctx.fillText(`[${tool.key}]`, x + 9, y + 16);
+      ctx.fillText(`[${tool.key}]`, x + 8, y + 16);
 
       ctx.fillStyle = locked ? 'rgba(142, 165, 192, 0.5)' : palette.textPrimary;
-      ctx.font = '600 12.5px "Segoe UI", system-ui, sans-serif';
-      ctx.fillText(locked ? `${tool.name} *` : tool.name, x + 9, y + 33);
+      ctx.font = '600 12px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(locked ? `${tool.name} *` : tool.name, x + 8, y + 33);
 
-      // Durability bar for finite-durability unlocked tools
       if (!locked && Number.isFinite(tool.maxDurability)) {
         const pct = Math.max(0, Math.min(1, tool.durability / tool.maxDurability));
         ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
-        ctx.fillRect(x + 9, y + 40, slotW - 18, 4);
+        ctx.fillRect(x + 8, y + 40, slotW - 16, 4);
         ctx.fillStyle =
           pct <= 0.2 ? palette.danger : pct <= 0.5 ? palette.warmLantern : palette.success;
-        ctx.fillRect(x + 9, y + 40, (slotW - 18) * pct, 4);
+        ctx.fillRect(x + 8, y + 40, (slotW - 16) * pct, 4);
       }
     });
 
-    // Clickable CRAFT [C] button next to tool slots
+    // Clickable CRAFT [C] and BUILD [B] buttons
     const cx = startX + tools.length * (slotW + gap);
-    this._craftToggleRect = { x: cx, y, w: craftBtnW, h: slotH };
-    ctx.fillStyle = this.showCrafting ? 'rgba(42, 86, 70, 0.92)' : 'rgba(20, 34, 52, 0.9)';
-    ctx.strokeStyle = this.showCrafting ? palette.success : palette.warmLantern;
-    ctx.lineWidth = 1.8;
+    this._craftToggleRect = { x: cx, y, w: actionBtnW, h: slotH };
+    this._renderModeButton(ctx, this._craftToggleRect, '[C]', 'CRAFT', {
+      active: this.showCrafting,
+      border: this.showCrafting ? palette.success : palette.warmLantern,
+      badge: palette.warmLantern,
+      palette,
+    });
+
+    const bx = cx + actionBtnW + gap;
+    this._buildToggleRect = { x: bx, y, w: actionBtnW, h: slotH };
+    this._renderModeButton(ctx, this._buildToggleRect, '[B]', 'BUILD', {
+      active: Boolean(this.construction?.buildMode),
+      border: palette.accentCyan,
+      badge: palette.accentCyan,
+      palette,
+    });
+
+    ctx.restore();
+  }
+
+  _renderBuildBar(ctx, w, h, palette, context) {
+    const con = this.construction;
+    const pieces = con.pieces;
+    const slotW = 92;
+    const slotH = 54;
+    const actW = 72;
+    const gap = 6;
+    const totalW = pieces.length * slotW + actW * 3 + (pieces.length + 2) * gap;
+    const startX = (w - totalW) / 2;
+    const y = h - 110;
+
+    this._buildUiHitboxes.pieceRects = [];
+    ctx.save();
+
+    pieces.forEach((piece, idx) => {
+      const x = startX + idx * (slotW + gap);
+      const selected = idx === con.selectedIndex;
+      const affordable = this.inventory.hasResources(piece.cost);
+      this._buildUiHitboxes.pieceRects.push({ x, y, w: slotW, h: slotH });
+
+      ctx.fillStyle = selected ? 'rgba(34, 62, 92, 0.94)' : 'rgba(10, 16, 26, 0.88)';
+      ctx.strokeStyle = selected
+        ? palette.accentCyan
+        : affordable
+          ? 'rgba(92, 214, 156, 0.45)'
+          : 'rgba(229, 107, 111, 0.4)';
+      ctx.lineWidth = selected ? 2 : 1;
+      ctx.beginPath();
+      ctx.roundRect(x, y, slotW, slotH, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = selected ? palette.accentCyan : palette.textMuted;
+      ctx.font = '700 10.5px Consolas, monospace';
+      ctx.fillText(`[${piece.key}]`, x + 8, y + 15);
+
+      ctx.fillStyle = palette.textPrimary;
+      ctx.font = '600 12px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(piece.name, x + 8, y + 32);
+
+      // Compact cost summary
+      const costStr = Object.entries(piece.cost)
+        .map(([k, v]) => {
+          const short = context.config.resourceMeta[k]?.label?.slice(0, 3) ?? k;
+          return `${v}${short}`;
+        })
+        .join(' ');
+      ctx.fillStyle = affordable ? palette.success : palette.danger;
+      ctx.font = '600 10.5px Consolas, monospace';
+      ctx.fillText(costStr, x + 8, y + 47);
+    });
+
+    const btnStart = startX + pieces.length * (slotW + gap);
+    const rotateRect = { x: btnStart, y, w: actW, h: slotH };
+    const placeRect = { x: btnStart + actW + gap, y, w: actW, h: slotH };
+    const exitRect = { x: btnStart + (actW + gap) * 2, y, w: actW, h: slotH };
+
+    this._buildUiHitboxes.rotateRect = rotateRect;
+    this._buildUiHitboxes.placeRect = placeRect;
+    this._buildUiHitboxes.exitRect = exitRect;
+    this._buildToggleRect = exitRect;
+    this._craftToggleRect = null;
+
+    this._renderModeButton(ctx, rotateRect, '[Q]', `ROT ${con.rotationDeg}°`, {
+      active: false,
+      border: palette.warmLantern,
+      badge: palette.warmLantern,
+      palette,
+    });
+    this._renderModeButton(ctx, placeRect, '[SPC]', 'PLACE', {
+      active: true,
+      border: palette.success,
+      badge: palette.success,
+      palette,
+    });
+    this._renderModeButton(ctx, exitRect, '[B]', 'EXIT', {
+      active: false,
+      border: palette.danger,
+      badge: palette.danger,
+      palette,
+    });
+
+    ctx.restore();
+  }
+
+  _renderModeButton(ctx, rect, keyLabel, title, { active, border, badge, palette }) {
+    ctx.fillStyle = active ? 'rgba(34, 72, 62, 0.92)' : 'rgba(16, 28, 44, 0.9)';
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.roundRect(cx, y, craftBtnW, slotH, 7);
+    ctx.roundRect(rect.x, rect.y, rect.w, rect.h, 7);
     ctx.fill();
     ctx.stroke();
 
     ctx.textAlign = 'center';
-    ctx.fillStyle = palette.warmLantern;
-    ctx.font = '700 11px Consolas, monospace';
-    ctx.fillText('[C]', cx + craftBtnW / 2, y + 17);
+    ctx.fillStyle = badge;
+    ctx.font = '700 10.5px Consolas, monospace';
+    ctx.fillText(keyLabel, rect.x + rect.w / 2, rect.y + 18);
     ctx.fillStyle = palette.textPrimary;
-    ctx.font = '700 13px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('CRAFT', cx + craftBtnW / 2, y + 36);
-
-    ctx.restore();
+    ctx.font = '700 12.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(title, rect.x + rect.w / 2, rect.y + 38);
+    ctx.textAlign = 'left';
   }
 
   _renderCraftingPanel(ctx, w, h, palette, context) {
@@ -864,7 +1115,6 @@ export class ShelterScene extends BaseScene {
     ctx.fillStyle = 'rgba(4, 8, 14, 0.62)';
     ctx.fillRect(0, 0, w, h);
 
-    // Main panel frame
     ctx.fillStyle = 'rgba(11, 18, 30, 0.96)';
     ctx.strokeStyle = palette.accentCyan;
     ctx.lineWidth = 1.8;
@@ -873,7 +1123,6 @@ export class ShelterScene extends BaseScene {
     ctx.fill();
     ctx.stroke();
 
-    // Header
     ctx.fillStyle = palette.accentCyan;
     ctx.font = '700 15px Consolas, monospace';
     ctx.fillText('WORKBENCH // CRAFTING & TOOLS', px + 24, py + 32);
@@ -893,7 +1142,6 @@ export class ShelterScene extends BaseScene {
     ctx.fillText('X', closeRect.x + closeRect.w / 2, closeRect.y + 18);
     ctx.textAlign = 'left';
 
-    // Left recipe list
     const listX = px + 20;
     const listY = py + 54;
     const rowW = 290;
@@ -932,7 +1180,6 @@ export class ShelterScene extends BaseScene {
       );
     });
 
-    // Right recipe details pane
     const detX = px + 330;
     const detY = py + 54;
     const detW = panelW - 350;
@@ -957,12 +1204,10 @@ export class ShelterScene extends BaseScene {
     ctx.font = '600 12px Consolas, monospace';
     ctx.fillText(`${sel.category}  |  ${sel.outputLabel}`, detX + 20, detY + 56);
 
-    // Description (wrapped)
     ctx.fillStyle = palette.textMuted;
     ctx.font = '400 13.5px "Segoe UI", system-ui, sans-serif';
     this._drawWrappedText(ctx, sel.description, detX + 20, detY + 84, detW - 40, 19);
 
-    // Required materials list
     ctx.fillStyle = palette.textPrimary;
     ctx.font = '700 12px Consolas, monospace';
     ctx.fillText('REQUIRED MATERIALS', detX + 20, detY + 148);
@@ -988,7 +1233,6 @@ export class ShelterScene extends BaseScene {
       ctx.fillText(`${have} / ${needed}`, detX + detW - 95, iy);
     });
 
-    // Crafting status line
     const statusY = detY + 278;
     ctx.fillStyle = canCraftSel ? palette.success : palette.danger;
     ctx.font = '600 12.5px Consolas, monospace';
@@ -1004,7 +1248,6 @@ export class ShelterScene extends BaseScene {
       ctx.fillText(this.crafting.lastFeedback, detX + 20, statusY + 22);
     }
 
-    // Craft action button
     const craftBtn = { x: detX + 20, y: detY + detH - 56, w: detW - 40, h: 40 };
     this._craftingHitboxes.craftButtonRect = craftBtn;
 
@@ -1119,9 +1362,9 @@ export class ShelterScene extends BaseScene {
       `FPS: ${loop.fps} (${loop.frameTimeMs.toFixed(1)} ms) | Ticks: ${loop.tickCount} | Zone: ${zoneName}`,
       `Logical: ${context.config.logicalWidth}x${context.config.logicalHeight} | Backing: ${layout.backingWidth}x${layout.backingHeight} | DPR: ${layout.effectiveDpr}`,
       `Player: (${Math.round(this.player.x)}, ${Math.round(this.player.y)}) | Tool: ${tool?.name ?? '--'} (${durText}) | Stamina: ${this.player.stamina.toFixed(1)}`,
-      `Rendered/Total Entities: ${this.entities.lastRenderedCount}/${this.entities.count} | Colliders: ${this.colliders.length}`,
+      `Rendered/Total Entities: ${this.entities.lastRenderedCount}/${this.entities.count} | Colliders: ${this.colliders.length} | Built: ${this.construction?.placedPieces.length ?? 0}`,
       `Camera: (${Math.round(camera.x)}, ${Math.round(camera.y)}) | Pointer World: (${Math.round(worldPointer.x)}, ${Math.round(worldPointer.y)})`,
-      `Anim: ${this.player.animState} (${this.player.facing}) | Popups: ${this.gathering?.popups.length ?? 0} | Crafting: ${this.showCrafting ? 'OPEN' : 'CLOSED'}`,
+      `Build: ${this.construction?.buildMode ? `ON (${this.construction.selectedPiece.name} @ ${this.construction.rotationDeg}°)` : 'OFF'} | Crafting: ${this.showCrafting ? 'OPEN' : 'CLOSED'}`,
     ];
 
     ctx.save();

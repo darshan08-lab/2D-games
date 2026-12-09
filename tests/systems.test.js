@@ -14,6 +14,7 @@ import { WildernessWorld } from '../src/world/WildernessWorld.js';
 import { InventorySystem } from '../src/systems/InventorySystem.js';
 import { GatheringSystem } from '../src/systems/GatheringSystem.js';
 import { CraftingSystem } from '../src/systems/CraftingSystem.js';
+import { ConstructionSystem } from '../src/systems/ConstructionSystem.js';
 import { Game } from '../src/core/Game.js';
 import { Entity } from '../src/entities/Entity.js';
 import { Survivor } from '../src/entities/Survivor.js';
@@ -893,6 +894,177 @@ test('Crafting UI opens with C, renders recipes, and crafts via UI click', () =>
   scene._handlePointerClick(craftBtn.x + 10, craftBtn.y + 10, game.context);
   assert.equal(scene.inventory.getCount('rope'), 1);
   assert.equal(scene.inventory.getCount('fiber'), 0);
+
+  game.destroy();
+});
+
+test('ConstructionSystem builds complete shelter, prevents overlaps, and connects door/collision', () => {
+  const events = new EventBus();
+  const inventory = new InventorySystem(events);
+  const construction = new ConstructionSystem(inventory, events);
+  const entities = new EntityManager();
+  const colliders = [new TreeProp(900, 900, 1, 'pine').collider];
+  const interactables = [];
+  const player = new Survivor(400, 400, {
+    walkBounds: { minX: 0, maxX: 3200, minY: 0, maxY: 2200 },
+    colliders,
+  });
+  const ctxObj = {
+    player,
+    entities,
+    colliders,
+    interactables,
+    worldBounds: { width: 3200, height: 2200 },
+  };
+
+  // Grid snapping & rotation (56px grid)
+  const snapped = construction.snapToGrid(570, 575);
+  assert.deepEqual(snapped, { gridX: 10, gridY: 10 });
+  assert.equal(construction.rotate(), 90);
+  assert.equal(construction.rotate(), 180);
+  assert.equal(construction.rotate(), 270);
+  assert.equal(construction.rotate(), 0);
+
+  // Move player inside range of cell (10, 10) -> (560..616, 560..616)
+  player.x = 500;
+  player.y = 500;
+
+  // Insufficient materials prevents placement & deducts nothing
+  const noMats = construction.placePiece('wooden_foundation', 10, 10, 0, ctxObj);
+  assert.equal(noMats.ok, false);
+  assert.equal(noMats.reason, 'Need Materials');
+
+  // Give materials to construct a complete 1-cell shelter enclosure + support
+  inventory.addBundle({
+    wooden_planks: 16,
+    wood: 10,
+    stone: 4,
+    leaves: 4,
+    rope: 4,
+  });
+
+  // 1. Place Wooden Foundation at (10, 10)
+  assert.equal(construction.placePiece('wooden_foundation', 10, 10, 0, ctxObj).ok, true);
+  // Prevent overlapping duplicate foundation
+  const dupFound = construction.placePiece('wooden_foundation', 10, 10, 0, ctxObj);
+  assert.equal(dupFound.ok, false);
+  assert.equal(dupFound.reason, 'Overlap: Foundation');
+
+  // 2. Place North, East, West Wooden Walls + South Wooden Door on (10, 10)
+  assert.equal(construction.placePiece('wooden_wall', 10, 10, 0, ctxObj).ok, true);
+  assert.equal(construction.placePiece('wooden_wall', 10, 10, 90, ctxObj).ok, true);
+  assert.equal(construction.placePiece('wooden_wall', 10, 10, 270, ctxObj).ok, true);
+  const doorRes = construction.placePiece('wooden_door', 10, 10, 180, ctxObj);
+  assert.equal(doorRes.ok, true);
+
+  // Prevent overlapping parallel wall on the same edge
+  const dupWall = construction.placePiece('wooden_wall', 10, 10, 0, ctxObj);
+  assert.equal(dupWall.ok, false);
+  assert.equal(dupWall.reason, 'Overlap: Wall/Door');
+
+  // 3. Place Roof Panel & Reinforcement Support on the same foundation cell
+  assert.equal(construction.placePiece('roof_panel', 10, 10, 90, ctxObj).ok, true);
+  assert.equal(construction.placePiece('reinforcement_support', 10, 10, 0, ctxObj).ok, true);
+  assert.equal(construction.placedPieces.length, 7);
+
+  // Prevent placing solid wall over tree obstacle or player body or out of range
+  const treeSnap = construction.snapToGrid(900, 900);
+  const farCheck = construction.placePiece('wooden_wall', treeSnap.gridX, treeSnap.gridY, 0, ctxObj);
+  assert.equal(farCheck.ok, false);
+  assert.equal(farCheck.reason, 'Out of Range');
+
+  player.x = 850;
+  player.y = 880;
+  const treeBlock = construction.placePiece('wooden_wall', treeSnap.gridX, treeSnap.gridY, 0, ctxObj);
+  assert.equal(treeBlock.ok, false);
+  assert.equal(treeBlock.reason, 'Blocked by Obstacle');
+
+  player.x = 920;
+  player.y = 900;
+  const playerSnap = construction.snapToGrid(player.x, player.y);
+  const playerBlock = construction.placePiece('wooden_wall', playerSnap.gridX, playerSnap.gridY, 0, ctxObj);
+  assert.equal(playerBlock.ok, false);
+  assert.equal(playerBlock.reason, 'Player Blocking');
+
+  // Closed door blocks movement; opening door disables its collider cleanly
+  const door = doorRes.piece;
+  assert.equal(door.collider.disabled, false);
+  const closedHit = CollisionSystem.resolveMovement(door.x, door.y, 15, colliders, null);
+  assert.equal(closedHit.collided, true);
+
+  door.onInteract(player, {});
+  assert.equal(door.isOpen, true);
+  assert.equal(door.collider.disabled, true);
+  const openHit = CollisionSystem.resolveMovement(door.x, door.y, 15, colliders, null);
+  assert.equal(openHit.collided, false);
+});
+
+test('Build Mode works with keyboard, mouse, and touch UI controls in ShelterScene', () => {
+  const ctx = createMockCanvasContext();
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    focus: () => {},
+  };
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.start();
+  game.scenes.switchTo('shelter');
+  const scene = game.scenes.currentScene;
+  scene.inventory.addBundle({ wooden_planks: 6, wood: 2, leaves: 2 });
+
+  // Toggle Build Mode via KeyB and render Build Bar hitboxes
+  game.input.pressKey('KeyB');
+  nowMs += 20;
+  game.loop.step(nowMs);
+  game.input.releaseKey('KeyB');
+  assert.equal(scene.construction.buildMode, true);
+
+  // Keyboard select Wood Wall (Digit2) and rotate (KeyQ)
+  game.input.pressKey('Digit2');
+  game.input.pressKey('KeyQ');
+  nowMs += 20;
+  game.loop.step(nowMs);
+  game.input.releaseKey('Digit2');
+  game.input.releaseKey('KeyQ');
+  assert.equal(scene.construction.selectedPiece.id, 'wooden_wall');
+  assert.equal(scene.construction.rotationDeg, 90);
+
+  // Keyboard place via Space
+  game.input.pressKey('Space');
+  nowMs += 20;
+  game.loop.step(nowMs);
+  game.input.releaseKey('Space');
+  assert.equal(scene.construction.placedPieces.length, 1);
+
+  // Touch/Mouse click on Foundation slot (0) and PLACE button in Build Bar
+  const foundRect = scene._buildUiHitboxes.pieceRects[0];
+  scene._handlePointerClick(foundRect.x + 10, foundRect.y + 10, game.context);
+  assert.equal(scene.construction.selectedPiece.id, 'wooden_foundation');
+
+  const placeRect = scene._buildUiHitboxes.placeRect;
+  scene._handlePointerClick(placeRect.x + 10, placeRect.y + 10, game.context);
+  assert.equal(scene.construction.placedPieces.length, 2);
 
   game.destroy();
 });

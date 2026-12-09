@@ -48,6 +48,7 @@ export class InputManager {
     this._onPointerDown = this._handlePointerDown.bind(this);
     this._onPointerUp = this._handlePointerUp.bind(this);
     this._onPointerLeave = this._handlePointerLeave.bind(this);
+    this._onContextMenu = (e) => e.preventDefault();
   }
 
   /**
@@ -69,6 +70,7 @@ export class InputManager {
       this.canvas.addEventListener('pointerup', this._onPointerUp);
       this.canvas.addEventListener('pointercancel', this._onPointerUp);
       this.canvas.addEventListener('pointerleave', this._onPointerLeave);
+      this.canvas.addEventListener('contextmenu', this._onContextMenu);
     }
   }
 
@@ -91,6 +93,7 @@ export class InputManager {
       this.canvas.removeEventListener('pointerup', this._onPointerUp);
       this.canvas.removeEventListener('pointercancel', this._onPointerUp);
       this.canvas.removeEventListener('pointerleave', this._onPointerLeave);
+      this.canvas.removeEventListener('contextmenu', this._onContextMenu);
     }
   }
 

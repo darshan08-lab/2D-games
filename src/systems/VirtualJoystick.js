@@ -81,7 +81,7 @@ export class VirtualJoystick {
     }
 
     // Left-lower quadrant activates thumbstick dynamically around touch point
-    const inStickZone = x <= 440 && y >= 360;
+    const inStickZone = x <= 250 && y >= 450;
     if (inStickZone && this._stickPointerId === null) {
       this._stickPointerId = pointerId;
       if (pointerType === 'touch') {
