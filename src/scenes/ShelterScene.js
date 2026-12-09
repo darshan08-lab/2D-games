@@ -7,6 +7,7 @@ import { InventorySystem } from '../systems/InventorySystem.js';
 import { GatheringSystem } from '../systems/GatheringSystem.js';
 import { CraftingSystem } from '../systems/CraftingSystem.js';
 import { ConstructionSystem } from '../systems/ConstructionSystem.js';
+import { StructuralSystem } from '../systems/StructuralSystem.js';
 
 /**
  * Interactive Storm Shelter scene featuring wilderness exploration, resource gathering,
@@ -22,6 +23,7 @@ export class ShelterScene extends BaseScene {
     this.gathering = null;
     this.crafting = null;
     this.construction = null;
+    this.structural = null;
     this.colliders = [];
     this.interactables = [];
 
@@ -45,6 +47,8 @@ export class ShelterScene extends BaseScene {
     this._hotbarSlotRects = [];
     this._craftToggleRect = null;
     this._buildToggleRect = null;
+    this._repairButtonRect = null;
+    this._stormGustTimer = 22;
     this._buildUiHitboxes = {
       pieceRects: [],
       rotateRect: null,
@@ -75,12 +79,18 @@ export class ShelterScene extends BaseScene {
     this.inventory = new InventorySystem(context.events, context.config.tools);
     this.gathering = new GatheringSystem(this.inventory, context.events);
     this.crafting = new CraftingSystem(this.inventory, context.events, context.config.recipes);
+    this.structural = new StructuralSystem(
+      this.inventory,
+      context.events,
+      context.config.buildingPieces
+    );
     this.construction = new ConstructionSystem(
       this.inventory,
       context.events,
       context.config.buildingPieces,
-      context.config.construction
+      { ...context.config.construction, structural: this.structural }
     );
+    this._stormGustTimer = 22;
 
     this.world = new WildernessWorld(worldBounds);
     const built = this.world.populate(this.entities);
@@ -132,6 +142,7 @@ export class ShelterScene extends BaseScene {
     this.gathering = null;
     this.crafting = null;
     this.construction = null;
+    this.structural = null;
     this.inventory = null;
     this.world = null;
     this.player = null;
@@ -189,6 +200,20 @@ export class ShelterScene extends BaseScene {
     if (input.wasKeyPressed('KeyR')) {
       this.stormFlash = 0.35;
       camera.shake(10, 0.4);
+      if (this.structural && this.construction?.placedPieces.length > 0) {
+        const res = this.structural.applyStormDamage(this.construction.placedPieces, 24, {
+          gathering: this.gathering,
+        });
+        this._showToast(
+          res.collapsed.length > 0
+            ? `Storm Squall collapsed ${res.collapsed.length} structure(s)!`
+            : 'Storm Squall struck shelter structures!'
+        );
+      }
+    }
+
+    if (input.wasKeyPressed('KeyF') && !this.showCrafting) {
+      this._attemptRepairNearest();
     }
 
     // Build mode keyboard controls vs normal tool switching
@@ -279,6 +304,16 @@ export class ShelterScene extends BaseScene {
 
     if (!this.showCrafting) {
       this.entities.update(dt, simContext);
+      if (this.structural && this.construction?.placedPieces.length > 0) {
+        this.structural.applyStormDamage(this.construction.placedPieces, 0.8 * dt, simContext);
+        this._stormGustTimer -= dt;
+        if (this._stormGustTimer <= 0) {
+          this._stormGustTimer = 24;
+          this.stormFlash = 0.25;
+          camera.shake(6, 0.28);
+          this.structural.applyStormDamage(this.construction.placedPieces, 18, simContext);
+        }
+      }
     }
     this.gathering?.update(dt, simContext);
 
@@ -331,6 +366,7 @@ export class ShelterScene extends BaseScene {
 
     this.gathering?.renderWorldFeedback(ctx);
     this._renderInteractionPrompt(ctx, palette);
+    this._renderNearbyRepairPrompt(ctx, palette);
 
     ctx.restore();
 
@@ -394,6 +430,7 @@ export class ShelterScene extends BaseScene {
         entities: this.entities,
         colliders: this.colliders,
         interactables: this.interactables,
+        structural: this.structural,
         worldBounds: context.config.worldBounds,
       }
     );
@@ -403,6 +440,21 @@ export class ShelterScene extends BaseScene {
     } else {
       this._showToast(`Cannot build: ${res.reason}`);
     }
+    return res;
+  }
+
+  _attemptRepairNearest() {
+    if (!this.structural || !this.construction) return null;
+    const damaged = this.structural.findNearestDamagedPiece(
+      this.construction.placedPieces,
+      this.player
+    );
+    if (!damaged) {
+      this._showToast('No damaged shelter component nearby');
+      return { ok: false, reason: 'none-nearby' };
+    }
+    const res = this.structural.repairPiece(damaged, { gathering: this.gathering });
+    this._showToast(res.message);
     return res;
   }
 
@@ -417,7 +469,12 @@ export class ShelterScene extends BaseScene {
   }
 
   _handlePointerClick(lx, ly, context) {
-    // 1. Check Craft / Build toggle buttons
+    // 1. Check Craft / Build / Repair toggle buttons
+    if (this._hitRect(lx, ly, this._repairButtonRect)) {
+      this._attemptRepairNearest();
+      return;
+    }
+
     if (this._hitRect(lx, ly, this._craftToggleRect)) {
       this.showCrafting = !this.showCrafting;
       if (this.showCrafting && this.construction?.buildMode) {
@@ -914,12 +971,47 @@ export class ShelterScene extends BaseScene {
     ctx.font = '400 12.5px "Segoe UI", system-ui, sans-serif';
     ctx.fillText(
       this.construction?.buildMode
-        ? 'Build Mode: 1-5 Piece   |   Q / Right-Click: Rotate   |   Click / Space: Place   |   B / Esc: Exit Build'
-        : 'Move: WASD / Arrows   |   Gather: E / Click   |   Tools: 1-4   |   Craft: C   |   Build: B   |   Touch UI: V   |   Debug: F3',
+        ? 'Build: 1-5 Piece   |   Q / R-Click: Rotate   |   Click / Space: Place   |   F: Repair   |   R: Storm Gust   |   B: Exit'
+        : 'Move: WASD   |   Gather: E   |   Craft: C   |   Build: B   |   Repair: F   |   Storm Gust: R   |   Debug: F3',
       32,
       h - 26
     );
 
+    ctx.restore();
+  }
+
+  _renderNearbyRepairPrompt(ctx, palette) {
+    if (!this.structural || !this.construction || !this.player) return;
+    const damaged = this.structural.findNearestDamagedPiece(
+      this.construction.placedPieces,
+      this.player
+    );
+    if (!damaged) return;
+
+    const cost = this.structural.getRepairCost(damaged);
+    const costStr = Object.entries(cost)
+      .map(([k, v]) => `${v} ${k.replace('wooden_', '')}`)
+      .join(', ');
+    const canAfford = this.inventory.hasResources(cost);
+    const label = `[F] Repair (${costStr})${damaged.isUnstable ? ' • UNSTABLE' : ''}`;
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.font = '600 11.5px "Segoe UI", system-ui, sans-serif';
+    const bw = ctx.measureText(label).width + 18;
+    const px = damaged.x;
+    const py = damaged.y - 30;
+
+    ctx.fillStyle = 'rgba(8, 14, 22, 0.9)';
+    ctx.strokeStyle = canAfford ? palette.warmLantern : palette.danger;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(px - bw / 2, py - 16, bw, 22, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = palette.textPrimary;
+    ctx.fillText(label, px, py - 1);
     ctx.restore();
   }
 
@@ -1346,6 +1438,59 @@ export class ShelterScene extends BaseScene {
     ctx.beginPath();
     ctx.arc(mx + this.player.x * sx, my + this.player.y * sy, 3.2, 0, Math.PI * 2);
     ctx.fill();
+
+    // Shelter structural integrity badge & quick Repair button under minimap
+    if (this.structural && this.construction?.placedPieces.length > 0) {
+      const summary = this.structural.getSummary(this.construction.placedPieces);
+      const syCard = my + mapH + 10;
+
+      ctx.fillStyle = 'rgba(8, 14, 22, 0.86)';
+      ctx.strokeStyle =
+        summary.unstableCount > 0 ? palette.danger : 'rgba(110, 198, 255, 0.3)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(mx, syCard, mapW, 56, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = palette.accentCyan;
+      ctx.font = '700 10.5px Consolas, monospace';
+      ctx.fillText(`SHELTER HP: ${summary.averageHealthPct}%`, mx + 10, syCard + 18);
+
+      ctx.fillStyle = palette.textPrimary;
+      ctx.fillText(`STORM RES: ${summary.averageResistancePct}%`, mx + 10, syCard + 34);
+
+      ctx.fillStyle = summary.unstableCount > 0 ? palette.danger : palette.success;
+      ctx.fillText(
+        summary.unstableCount > 0
+          ? `UNSTABLE: ${summary.unstableCount}`
+          : `STABLE (${summary.totalPieces})`,
+        mx + 10,
+        syCard + 49
+      );
+
+      if (summary.damagedCount > 0) {
+        const repBtn = { x: mx, y: syCard + 62, w: mapW, h: 30 };
+        this._repairButtonRect = repBtn;
+        ctx.fillStyle = 'rgba(42, 62, 46, 0.9)';
+        ctx.strokeStyle = palette.warmLantern;
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.roundRect(repBtn.x, repBtn.y, repBtn.w, repBtn.h, 6);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.textAlign = 'center';
+        ctx.fillStyle = palette.textPrimary;
+        ctx.font = '700 11.5px "Segoe UI", system-ui, sans-serif';
+        ctx.fillText('REPAIR NEARBY [F]', repBtn.x + repBtn.w / 2, repBtn.y + 19);
+        ctx.textAlign = 'left';
+      } else {
+        this._repairButtonRect = null;
+      }
+    } else {
+      this._repairButtonRect = null;
+    }
 
     ctx.restore();
   }

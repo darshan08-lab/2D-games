@@ -37,6 +37,7 @@ export class ConstructionSystem {
     this.pieces = pieces;
     this.gridSize = options?.gridSize ?? 56;
     this.maxBuildRange = options?.maxBuildRange ?? 250;
+    this.structural = options?.structural ?? null;
 
     this.buildMode = false;
     this.selectedIndex = 0;
@@ -244,6 +245,8 @@ export class ConstructionSystem {
       rotationDeg,
       solid: check.piece.solid,
       reinforced,
+      maxHealth: check.piece.maxHealth,
+      stormResistance: check.piece.stormResistance,
     });
 
     this.placedPieces.push(created);
@@ -254,6 +257,11 @@ export class ConstructionSystem {
     }
     if (created.pieceId === 'wooden_door' && Array.isArray(context.interactables)) {
       context.interactables.push(created);
+    }
+
+    const structural = context.structural ?? this.structural;
+    if (structural) {
+      structural.recalculate(this.placedPieces);
     }
 
     if (reinforced && hammer) {

@@ -44,12 +44,12 @@ export function computePieceFootprint(pieceId, gridX, gridY, gridSize = 56, rota
     return { x: baseX, y: baseY, width: size, height: size };
   }
 
-  // wooden_foundation and roof_panel occupy the full snapped cell
   return { x: baseX, y: baseY, width: gridSize, height: gridSize };
 }
 
 /**
- * Constructed player shelter component (foundation, wall, door, roof panel, reinforcement support).
+ * Constructed player shelter component with health, storm resistance,
+ * structural stability state, damage indicators, and damaged animations.
  */
 export class ShelterPiece extends Entity {
   /**
@@ -58,13 +58,15 @@ export class ShelterPiece extends Entity {
    * @param {string} options.layer
    * @param {number} options.gridX
    * @param {number} options.gridY
-   * @param {number} [options.gridSize=48]
+   * @param {number} [options.gridSize=56]
    * @param {number} [options.rotationDeg=0]
    * @param {boolean} [options.solid=false]
    * @param {boolean} [options.reinforced=false]
+   * @param {number} [options.maxHealth=120]
+   * @param {number} [options.stormResistance=0.25]
    */
   constructor(options) {
-    const gridSize = options.gridSize ?? 48;
+    const gridSize = options.gridSize ?? 56;
     const rot = ((options.rotationDeg ?? 0) % 360 + 360) % 360;
     const rect = computePieceFootprint(
       options.pieceId,
@@ -100,8 +102,22 @@ export class ShelterPiece extends Entity {
     this.rotationDeg = rot;
     this.rect = rect;
     this.reinforced = Boolean(options.reinforced);
-    this.maxIntegrity = this.reinforced ? 140 : 100;
-    this.integrity = this.maxIntegrity;
+
+    const baseHp = options.maxHealth ?? 120;
+    this.maxHealth = baseHp + (this.reinforced ? 35 : 0);
+    this.health = this.maxHealth;
+
+    const baseRes = options.stormResistance ?? 0.25;
+    this.baseResistance = Math.min(0.75, baseRes + (this.reinforced ? 0.1 : 0));
+    this.stormResistance = this.baseResistance;
+
+    this.supportScore = 1;
+    this.isUnstable = false;
+
+    this.animTime = (this.gridX * 0.7 + this.gridY * 1.1) % (Math.PI * 2);
+    this.damageShakeTimer = 0;
+    this.damageFlashTimer = 0;
+    this.repairGlowTimer = 0;
 
     this.isOpen = false;
     this.interactRadius = this.pieceId === 'wooden_door' ? 28 : 0;
@@ -119,6 +135,10 @@ export class ShelterPiece extends Entity {
       : null;
   }
 
+  get healthRatio() {
+    return this.maxHealth > 0 ? Math.max(0, this.health / this.maxHealth) : 0;
+  }
+
   get label() {
     if (this.pieceId === 'wooden_door') {
       return this.isOpen ? 'Close Door' : 'Open Door';
@@ -128,11 +148,62 @@ export class ShelterPiece extends Entity {
 
   getRenderBounds() {
     return {
-      x: this.rect.x - 8,
-      y: this.rect.y - 8,
-      width: this.rect.width + 16,
-      height: this.rect.height + 16,
+      x: this.rect.x - 10,
+      y: this.rect.y - 18,
+      width: this.rect.width + 20,
+      height: this.rect.height + 28,
     };
+  }
+
+  /**
+   * Applies damage to this component and triggers hit shake/flash or collapse.
+   * @param {number} amount
+   * @returns {boolean} True if destroyed by this damage.
+   */
+  takeDamage(amount) {
+    if (this.destroyed || amount <= 0) return false;
+    this.health = Math.max(0, this.health - amount);
+    this.damageShakeTimer = 0.24;
+    this.damageFlashTimer = 0.18;
+
+    if (this.health <= 0) {
+      this.destroyed = true;
+      this.active = false;
+      if (this.collider) {
+        this.collider.disabled = true;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Restores health on this component and triggers repair visual glow.
+   * @param {number} [amount=Infinity]
+   */
+  repair(amount = Infinity) {
+    if (this.destroyed) return 0;
+    const before = this.health;
+    this.health = Math.min(this.maxHealth, this.health + amount);
+    const restored = this.health - before;
+    if (restored > 0) {
+      this.repairGlowTimer = 0.45;
+      this.damageShakeTimer = 0;
+    }
+    return restored;
+  }
+
+  update(dt) {
+    this.animTime += dt;
+    if (this.damageShakeTimer > 0) {
+      this.damageShakeTimer = Math.max(0, this.damageShakeTimer - dt);
+    }
+    if (this.damageFlashTimer > 0) {
+      this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
+    }
+    if (this.repairGlowTimer > 0) {
+      this.repairGlowTimer = Math.max(0, this.repairGlowTimer - dt);
+    }
   }
 
   /**
@@ -148,7 +219,26 @@ export class ShelterPiece extends Entity {
   }
 
   render(ctx, context = {}) {
-    const r = this.rect;
+    const ratio = this.healthRatio;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    // Damaged / unstable building shake & creak animation
+    if (this.damageShakeTimer > 0) {
+      offsetX += Math.sin(this.damageShakeTimer * 65) * 2.6;
+      offsetY += Math.cos(this.damageShakeTimer * 52) * 1.4;
+    } else if (this.isUnstable || ratio < 0.4) {
+      const amp = this.isUnstable ? 1.5 : 0.9;
+      offsetX += Math.sin(this.animTime * 17) * amp;
+    }
+
+    const r = {
+      x: this.rect.x + offsetX,
+      y: this.rect.y + offsetY,
+      width: this.rect.width,
+      height: this.rect.height,
+    };
+
     ctx.save();
 
     if (this.pieceId === 'wooden_foundation') {
@@ -163,6 +253,7 @@ export class ShelterPiece extends Entity {
       this._renderSupport(ctx, r);
     }
 
+    this._renderDamageOverlays(ctx, r, ratio);
     ctx.restore();
   }
 
@@ -172,7 +263,7 @@ export class ShelterPiece extends Entity {
 
     ctx.strokeStyle = 'rgba(20, 14, 8, 0.5)';
     ctx.lineWidth = 1;
-    for (let y = r.y + 12; y < r.y + r.height; y += 12) {
+    for (let y = r.y + 14; y < r.y + r.height; y += 14) {
       ctx.beginPath();
       ctx.moveTo(r.x, y);
       ctx.lineTo(r.x + r.width, y);
@@ -193,7 +284,6 @@ export class ShelterPiece extends Entity {
     ctx.fillRect(r.x, r.y, r.width, r.height);
     ctx.strokeRect(r.x, r.y, r.width, r.height);
 
-    // Timber beam grain
     ctx.strokeStyle = 'rgba(32, 20, 10, 0.45)';
     ctx.lineWidth = 1;
     if (r.width >= r.height) {
@@ -211,7 +301,6 @@ export class ShelterPiece extends Entity {
 
   _renderDoor(ctx, r) {
     const horizontal = r.width >= r.height;
-    // Frame posts
     ctx.fillStyle = '#4a3522';
     if (horizontal) {
       ctx.fillRect(r.x, r.y, 7, r.height);
@@ -229,17 +318,15 @@ export class ShelterPiece extends Entity {
       ctx.fillRect(r.x + 2, r.y + 2, r.width - 4, r.height - 4);
       ctx.strokeRect(r.x + 2, r.y + 2, r.width - 4, r.height - 4);
     } else if (horizontal) {
-      // Swung open inward
-      ctx.fillRect(r.x + 4, r.y + r.height - 2, 10, 30);
-      ctx.strokeRect(r.x + 4, r.y + r.height - 2, 10, 30);
+      ctx.fillRect(r.x + 4, r.y + r.height - 2, 10, 32);
+      ctx.strokeRect(r.x + 4, r.y + r.height - 2, 10, 32);
     } else {
-      ctx.fillRect(r.x + r.width - 2, r.y + 4, 30, 10);
-      ctx.strokeRect(r.x + r.width - 2, r.y + 4, 30, 10);
+      ctx.fillRect(r.x + r.width - 2, r.y + 4, 32, 10);
+      ctx.strokeRect(r.x + r.width - 2, r.y + 4, 32, 10);
     }
   }
 
   _renderRoof(ctx, r, player) {
-    // Fade roof transparency when player stands beneath or directly adjacent
     const under =
       player &&
       player.x >= r.x - 16 &&
@@ -254,19 +341,18 @@ export class ShelterPiece extends Entity {
     ctx.fillRect(r.x, r.y, r.width, r.height);
     ctx.strokeRect(r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1);
 
-    // Corrugated / shingle ridge lines following rotation
     ctx.strokeStyle = 'rgba(20, 30, 42, 0.55)';
     ctx.lineWidth = 1.5;
     const vertical = this.rotationDeg === 90 || this.rotationDeg === 270;
     if (vertical) {
-      for (let x = r.x + 12; x < r.x + r.width; x += 12) {
+      for (let x = r.x + 14; x < r.x + r.width; x += 14) {
         ctx.beginPath();
         ctx.moveTo(x, r.y + 2);
         ctx.lineTo(x, r.y + r.height - 2);
         ctx.stroke();
       }
     } else {
-      for (let y = r.y + 12; y < r.y + r.height; y += 12) {
+      for (let y = r.y + 14; y < r.y + r.height; y += 14) {
         ctx.beginPath();
         ctx.moveTo(r.x + 2, y);
         ctx.lineTo(r.x + r.width - 2, y);
@@ -280,7 +366,6 @@ export class ShelterPiece extends Entity {
     ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
     ctx.fillRect(r.x + 3, r.y + 4, r.width, r.height);
 
-    // Stone plinth + timber cross-brace
     ctx.fillStyle = '#536273';
     ctx.strokeStyle = this.reinforced ? '#7cc4ff' : '#8598ad';
     ctx.lineWidth = 1.6;
@@ -288,6 +373,62 @@ export class ShelterPiece extends Entity {
     ctx.strokeRect(r.x, r.y, r.width, r.height);
 
     ctx.fillStyle = '#8b623f';
-    ctx.fillRect(r.x + 3, r.y + 3, r.width - 6, r.height - 6);
+    ctx.fillRect(r.x + 2, r.y + 2, r.width - 4, r.height - 4);
+  }
+
+  _renderDamageOverlays(ctx, r, ratio) {
+    // Progressive structural crack lines
+    if (ratio < 0.75) {
+      ctx.strokeStyle = 'rgba(18, 12, 8, 0.78)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(r.x + r.width * 0.25, r.y + r.height * 0.2);
+      ctx.lineTo(r.x + r.width * 0.48, r.y + r.height * 0.55);
+      ctx.lineTo(r.x + r.width * 0.38, r.y + r.height * 0.82);
+      ctx.stroke();
+    }
+    if (ratio < 0.4) {
+      ctx.strokeStyle = 'rgba(229, 107, 111, 0.65)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(r.x + r.width * 0.72, r.y + r.height * 0.15);
+      ctx.lineTo(r.x + r.width * 0.54, r.y + r.height * 0.62);
+      ctx.lineTo(r.x + r.width * 0.78, r.y + r.height * 0.86);
+      ctx.stroke();
+    }
+
+    if (this.damageFlashTimer > 0) {
+      ctx.fillStyle = `rgba(229, 107, 111, ${(this.damageFlashTimer * 2.2).toFixed(2)})`;
+      ctx.fillRect(r.x, r.y, r.width, r.height);
+    }
+
+    if (this.repairGlowTimer > 0) {
+      const glowAlpha = Math.min(1, this.repairGlowTimer / 0.45);
+      ctx.strokeStyle = `rgba(92, 214, 156, ${glowAlpha.toFixed(2)})`;
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(r.x - 1, r.y - 1, r.width + 2, r.height + 2);
+    }
+
+    // Health bar & instability indicator
+    if (this.health < this.maxHealth - 0.5 || this.isUnstable) {
+      const barW = Math.max(28, Math.min(44, r.width));
+      const bx = r.x + r.width / 2 - barW / 2;
+      const by = r.y - 9;
+
+      ctx.fillStyle = 'rgba(6, 10, 18, 0.85)';
+      ctx.fillRect(bx, by, barW, 5);
+      ctx.fillStyle =
+        ratio < 0.35 ? '#e56b6f' : ratio < 0.7 ? '#f6b352' : '#5cd69c';
+      ctx.fillRect(bx + 1, by + 1, Math.max(0, (barW - 2) * ratio), 3);
+
+      if (this.isUnstable) {
+        const pulse = 0.65 + Math.sin(this.animTime * 8) * 0.35;
+        ctx.fillStyle = `rgba(246, 179, 82, ${pulse.toFixed(2)})`;
+        ctx.font = '700 10px Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('!', r.x + r.width / 2, by - 3);
+        ctx.textAlign = 'left';
+      }
+    }
   }
 }

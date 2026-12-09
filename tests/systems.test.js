@@ -15,6 +15,7 @@ import { InventorySystem } from '../src/systems/InventorySystem.js';
 import { GatheringSystem } from '../src/systems/GatheringSystem.js';
 import { CraftingSystem } from '../src/systems/CraftingSystem.js';
 import { ConstructionSystem } from '../src/systems/ConstructionSystem.js';
+import { StructuralSystem } from '../src/systems/StructuralSystem.js';
 import { Game } from '../src/core/Game.js';
 import { Entity } from '../src/entities/Entity.js';
 import { Survivor } from '../src/entities/Survivor.js';
@@ -1065,6 +1066,160 @@ test('Build Mode works with keyboard, mouse, and touch UI controls in ShelterSce
   const placeRect = scene._buildUiHitboxes.placeRect;
   scene._handlePointerClick(placeRect.x + 10, placeRect.y + 10, game.context);
   assert.equal(scene.construction.placedPieces.length, 2);
+
+  game.destroy();
+});
+
+test('StructuralSystem evaluates weak vs strong shelter designs, storm damage, and material repairs', () => {
+  const events = new EventBus();
+  const inventory = new InventorySystem(events);
+  const structural = new StructuralSystem(inventory, events);
+  const construction = new ConstructionSystem(inventory, events, undefined, {
+    gridSize: 56,
+    maxBuildRange: 400,
+    structural,
+  });
+  const entities = new EntityManager();
+  const colliders = [];
+  const interactables = [];
+  const player = new Survivor(450, 450, {
+    walkBounds: { minX: 0, maxX: 3200, minY: 0, maxY: 2200 },
+  });
+  const ctxObj = {
+    player,
+    entities,
+    colliders,
+    interactables,
+    structural,
+    worldBounds: { width: 3200, height: 2200 },
+  };
+
+  inventory.addBundle({
+    wooden_planks: 30,
+    wood: 20,
+    stone: 10,
+    leaves: 10,
+    rope: 10,
+  });
+
+  // Design A (Weak / Unsupported): floating roof & isolated wall on bare dirt
+  const weakWall = construction.placePiece('wooden_wall', 5, 5, 0, ctxObj).piece;
+  const weakRoof = construction.placePiece('roof_panel', 5, 8, 0, ctxObj).piece;
+  assert.equal(weakWall.isUnstable, true);
+  assert.equal(weakRoof.isUnstable, true);
+  assert.equal(weakRoof.supportScore, 0);
+
+  // Design B (Strong / Reinforced): foundation + 3 walls + door + roof + support at cell (10, 10)
+  player.x = 450;
+  player.y = 450;
+  const strongFound = construction.placePiece('wooden_foundation', 10, 10, 0, ctxObj).piece;
+  const strongWall = construction.placePiece('wooden_wall', 10, 10, 0, ctxObj).piece;
+  construction.placePiece('wooden_wall', 10, 10, 90, ctxObj);
+  construction.placePiece('wooden_wall', 10, 10, 270, ctxObj);
+  construction.placePiece('wooden_door', 10, 10, 180, ctxObj);
+  construction.placePiece('reinforcement_support', 10, 10, 0, ctxObj);
+  const strongRoof = construction.placePiece('roof_panel', 10, 10, 0, ctxObj).piece;
+
+  assert.equal(strongFound.isUnstable, false);
+  assert.equal(strongWall.isUnstable, false);
+  assert.equal(strongRoof.isUnstable, false);
+  assert.ok(strongRoof.stormResistance > weakRoof.stormResistance + 0.4);
+  assert.ok(strongWall.stormResistance > weakWall.stormResistance + 0.3);
+
+  // Apply a 30-damage storm squall: weak unsupported roof takes far higher % damage than strong roof
+  const weakBefore = weakRoof.health;
+  const strongBefore = strongRoof.health;
+  structural.applyStormDamage(construction.placedPieces, 30, {});
+  const weakLoss = weakBefore - weakRoof.health;
+  const strongLoss = strongBefore - strongRoof.health;
+  assert.ok(weakLoss > strongLoss * 2.5);
+  assert.ok(weakRoof.damageShakeTimer > 0);
+
+  // Severe squall collapses unsupported weak roof while strong roof survives
+  structural.applyStormDamage(construction.placedPieces, 50, {});
+  assert.equal(weakRoof.destroyed, true);
+  assert.equal(strongRoof.destroyed, false);
+
+  // Material-based repair: light vs heavy cost + insufficient-material protection
+  const repairCost = structural.getRepairCost(strongWall);
+  assert.ok(Object.keys(repairCost).length > 0);
+
+  // Drain wood/planks temporarily -> repair fails without deducting
+  const savedWood = inventory.getCount('wood');
+  const savedPlanks = inventory.getCount('wooden_planks');
+  inventory.consumeBundle({ wood: savedWood, wooden_planks: savedPlanks });
+  const failRepair = structural.repairPiece(strongWall, {});
+  assert.equal(failRepair.ok, false);
+  assert.equal(failRepair.reason, 'insufficient-materials');
+
+  // Give exact repair cost -> repair restores full health and triggers glow
+  inventory.addBundle(repairCost);
+  const okRepair = structural.repairPiece(strongWall, {});
+  assert.equal(okRepair.ok, true);
+  assert.equal(strongWall.health, strongWall.maxHealth);
+  assert.ok(strongWall.repairGlowTimer > 0);
+});
+
+test('ShelterScene storm squall damages shelter and KeyF repairs nearest damaged piece', () => {
+  const ctx = createMockCanvasContext();
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    focus: () => {},
+  };
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.start();
+  game.scenes.switchTo('shelter');
+  const scene = game.scenes.currentScene;
+  scene.inventory.addBundle({ wooden_planks: 6, wood: 6 });
+
+  // Place a wooden wall near player
+  const grid = scene.construction.snapToGrid(scene.player.x + 56, scene.player.y);
+  const built = scene.construction.placePiece('wooden_wall', grid.gridX, grid.gridY, 0, {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+    structural: scene.structural,
+    worldBounds: game.config.worldBounds,
+  });
+  assert.equal(built.ok, true);
+  const wall = built.piece;
+
+  // Trigger storm squall via KeyR
+  game.input.pressKey('KeyR');
+  nowMs += 20;
+  game.loop.step(nowMs);
+  game.input.releaseKey('KeyR');
+  assert.ok(wall.health < wall.maxHealth);
+
+  // Repair nearest damaged piece via KeyF
+  game.input.pressKey('KeyF');
+  nowMs += 20;
+  game.loop.step(nowMs);
+  game.input.releaseKey('KeyF');
+  assert.equal(wall.health, wall.maxHealth);
 
   game.destroy();
 });
