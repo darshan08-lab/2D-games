@@ -18,6 +18,7 @@ import { CampsiteWorld } from '../src/world/CampsiteWorld.js';
 import { FloodedForestWorld } from '../src/world/FloodedForestWorld.js';
 import { BlizzardWorld } from '../src/world/BlizzardWorld.js';
 import { DesertWorld } from '../src/world/DesertWorld.js';
+import { CoastalWorld } from '../src/world/CoastalWorld.js';
 import { InventorySystem } from '../src/systems/InventorySystem.js';
 import { LevelSystem } from '../src/systems/LevelSystem.js';
 import { GatheringSystem } from '../src/systems/GatheringSystem.js';
@@ -2438,7 +2439,7 @@ test('Phase 16: CampsiteWorld & Level 1 The Abandoned Campsite full playable pro
   assert.equal(game.scenes.currentName, 'title');
 
   const title = game.scenes.currentScene;
-  assert.equal(title.levelRects.length, 5);
+  assert.equal(title.levelRects.length, 6);
   // Click LVL 1: CAMPSITE pill & ENTER SHELTER
   const lvl1Btn = title.levelRects[1];
   listeners.pointerdown?.({
@@ -3130,6 +3131,206 @@ test('Phase 19: DesertWorld, sandstorm visibility, heat/water protection, abando
   );
   assert.equal(lvl4Status.completedCount, 4);
   assert.equal(lvl4Status.allComplete, true);
+
+  game.destroy();
+});
+
+test('Phase 20: CoastalWorld, hurricane wind intensity, sea surge, flying debris, reinforced shelter, and Level 5 completion', () => {
+  // 1. Standalone CoastalWorld verification (damaged houses, palm trees, ocean collider)
+  const world = new CoastalWorld({ width: 2400, height: 1700 });
+  const em = new EntityManager();
+  const built = world.populate(em);
+  assert.equal(built.shelterBounds, null);
+  assert.equal(built.supplyCaches.length, 4);
+  assert.ok(em.queryByTag('building').length >= 16);
+  const palmTrees = em.queryByTag('tree').filter((t) => t.variant === 'palm');
+  assert.ok(palmTrees.length >= 15);
+  assert.equal(world.getZoneAt(1550, 485), 'Pier-Side Boathouse');
+  assert.equal(world.getZoneAt(1000, 840), 'Reinforced Village Pad');
+
+  // Ocean eastern boundary collider prevents walking into deep sea
+  const oceanHit = CollisionSystem.resolveMovement(1900, 800, 15, built.colliders, {
+    minX: 0,
+    maxX: 2400,
+    minY: 0,
+    maxY: 1700,
+  });
+  assert.equal(oceanHit.collided, true);
+
+  // 2. Full TitleScene -> LVL 5: HURRICANE -> House Salvage -> Reinforced Shelter -> Surge & Flying Debris -> Level 5 Complete!
+  const ctx = createMockCanvasContext();
+  const listeners = {};
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    removeEventListener: () => {},
+    setPointerCapture: () => {},
+    releasePointerCapture: () => {},
+    focus: () => {},
+  };
+
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.start();
+  nowMs += 16;
+  game.loop.step(nowMs);
+  assert.equal(game.scenes.currentName, 'title');
+
+  const title = game.scenes.currentScene;
+  const lvl5Btn = title.levelRects[5];
+  assert.equal(lvl5Btn.id, 'coastal_hurricane');
+  listeners.pointerdown?.({
+    clientX: lvl5Btn.x + 10,
+    clientY: lvl5Btn.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  assert.equal(title.selectedLevel, 'coastal_hurricane');
+
+  listeners.pointerdown?.({
+    clientX: title.buttonRect.x + 10,
+    clientY: title.buttonRect.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'shelter');
+
+  const scene = game.scenes.currentScene;
+  assert.equal(scene.levelId, 'coastal_hurricane');
+  assert.equal(scene.weather.hurricaneMode, true);
+  assert.equal(scene.stormPhysics.hurricaneMode, true);
+
+  // Salvage 3 damaged coastal houses via KeyE
+  for (let i = 0; i < 3; i += 1) {
+    const cache = scene.supplyCaches[i];
+    scene.player.x = cache.x - 24;
+    scene.player.y = cache.y;
+    nowMs += 16;
+    game.loop.step(nowMs);
+    game.input.pressKey('KeyE');
+    nowMs += 16;
+    game.loop.step(nowMs);
+    game.input.releaseKey('KeyE');
+    assert.equal(cache.looted, true);
+  }
+
+  // Gather timber & stone + craft Stone Hammer & planks + build reinforced shelter (2 fnd + 3 walls + 1 roof + 2 supports)
+  scene.inventory.addResource('wood', 20);
+  scene.inventory.addResource('stone', 10);
+  scene.inventory.addResource('leaves', 4);
+  scene.inventory.addResource('fiber', 6);
+
+  const craftCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+  };
+  scene.crafting.craft('stone_hammer', craftCtx);
+  scene.crafting.craft('rope', craftCtx);
+  scene.crafting.craft('rope', craftCtx);
+  for (let i = 0; i < 6; i += 1) {
+    scene.crafting.craft('wooden_planks', craftCtx);
+  }
+
+  const cellA = scene.construction.snapToGrid(940, 840);
+  const cellB = { gridX: cellA.gridX + 1, gridY: cellA.gridY };
+  const buildCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+    structural: scene.structural,
+    worldBounds: scene.worldBounds,
+  };
+  scene.player.x = 1000;
+  scene.player.y = 745;
+  assert.equal(scene.construction.placePiece('wooden_foundation', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_foundation', cellB.gridX, cellB.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellA.gridX, cellA.gridY, 270, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellB.gridX, cellB.gridY, 90, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('roof_panel', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('reinforcement_support', cellA.gridX, cellA.gridY, 180, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('reinforcement_support', cellB.gridX, cellB.gridY, 180, buildCtx).ok, true);
+
+  // Verify dangerous coastal storm surge damages player if lingering near seawall during surge
+  scene.storm.remainingSeconds = 0.1;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'active');
+
+  // Verify hurricane wind intensity & flying debris hazard spawn
+  for (let i = 0; i < 30; i += 1) {
+    nowMs += 50;
+    game.loop.step(nowMs);
+  }
+  assert.ok(scene.weather.getStats().windSpeed > 435);
+  const debris = scene.stormPhysics.spawnFallingHazard(scene.player.x + 80, scene.player.y, 'debris');
+  assert.equal(debris.kind, 'debris');
+
+  const hpBeforeSurge = scene.survival.health;
+  scene.player.x = 1720;
+  scene.player.y = 850;
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 50;
+    game.loop.step(nowMs);
+  }
+  assert.ok(scene.survival.health < hpBeforeSurge);
+
+  // Retreat inside reinforced shelter & survive hurricane to completion
+  const roof = scene.construction.placedPieces.find((p) => p.pieceId === 'roof_panel');
+  scene.player.x = roof.x;
+  scene.player.y = roof.y;
+  scene.storm.stormRemainingSeconds = 0.1;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'ended');
+
+  const lvl5Status = scene.levelSystem.getStatus(
+    scene.construction.placedPieces,
+    scene.storm.phase,
+    scene.stormPhysics,
+    scene.survival,
+    scene.inventory
+  );
+  assert.equal(lvl5Status.completedCount, 4);
+  assert.equal(lvl5Status.allComplete, true);
 
   game.destroy();
 });

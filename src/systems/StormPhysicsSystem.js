@@ -16,9 +16,10 @@ export class StormPhysicsSystem {
     this.events = events;
     this.intensityMultiplier = options.intensityMultiplier ?? 1;
     this.floodSurgeMode = Boolean(options.floodSurgeMode);
+    this.hurricaneMode = Boolean(options.hurricaneMode);
     this.floodRateMultiplier = options.floodRateMultiplier ?? 1;
 
-    this.floodLevel = this.floodSurgeMode ? 0.14 : 0; // Global surface flood intensity [0..1]
+    this.floodLevel = this.floodSurgeMode || this.hurricaneMode ? 0.14 : 0; // Global surface flood intensity [0..1]
     this.peakFloodLevel = this.floodLevel;
     this.floodPools = []; // { x, y, rx, ry, level, isShelterInterior }
     this.activeLeaks = []; // { x, y, intensity, piece }
@@ -39,7 +40,7 @@ export class StormPhysicsSystem {
     this.activeLeaks = [];
     this.fallingHazards = [];
     this.leakDrops = [];
-    this.floodLevel = this.floodSurgeMode ? 0.14 : 0;
+    this.floodLevel = this.floodSurgeMode || this.hurricaneMode ? 0.14 : 0;
     this.peakFloodLevel = this.floodLevel;
 
     for (const p of ponds) {
@@ -53,15 +54,15 @@ export class StormPhysicsSystem {
       });
     }
 
-    const mudList = this.floodSurgeMode ? mudZones : mudZones.slice(0, 4);
+    const mudList = this.floodSurgeMode || this.hurricaneMode ? mudZones : mudZones.slice(0, 4);
     for (const m of mudList) {
       this.floodPools.push({
         x: m.x,
         y: m.y,
-        rx: m.rx * (this.floodSurgeMode ? 0.92 : 0.65),
-        ry: m.ry * (this.floodSurgeMode ? 0.92 : 0.65),
+        rx: m.rx * (this.floodSurgeMode || this.hurricaneMode ? 0.92 : 0.65),
+        ry: m.ry * (this.floodSurgeMode || this.hurricaneMode ? 0.92 : 0.65),
         level: this.floodLevel,
-        kind: 'mud_basin',
+        kind: this.hurricaneMode ? 'storm_surge' : 'mud_basin',
       });
     }
   }
@@ -139,13 +140,14 @@ export class StormPhysicsSystem {
     const rainIntensity = weather?.current?.rainIntensity ?? 0;
     const baseStormDps = (weather?.current?.stormDps ?? 0) * this.intensityMultiplier;
 
-    // 1. Update flooding levels (continuous water-level progression under rain)
-    const minFlood = this.floodSurgeMode ? 0.14 : 0;
-    const rainThreshold = this.floodSurgeMode ? 0.32 : 0.75;
-    const riseBase = this.floodSurgeMode ? 0.032 : 0.045;
+    // 1. Update flooding / storm surge levels (continuous water-level progression under rain)
+    const surgeActive = this.floodSurgeMode || this.hurricaneMode;
+    const minFlood = surgeActive ? 0.14 : 0;
+    const rainThreshold = surgeActive ? 0.32 : 0.75;
+    const riseBase = surgeActive ? 0.032 : 0.045;
     const floodDelta =
       rainIntensity >= rainThreshold
-        ? (rainIntensity - (this.floodSurgeMode ? 0.18 : 0.5)) * riseBase * this.floodRateMultiplier * safeDt
+        ? (rainIntensity - (surgeActive ? 0.18 : 0.5)) * riseBase * this.floodRateMultiplier * safeDt
         : -0.02 * safeDt;
     this.floodLevel = Math.max(minFlood, Math.min(1, this.floodLevel + floodDelta));
     this.peakFloodLevel = Math.max(this.peakFloodLevel, this.floodLevel);
@@ -406,6 +408,12 @@ export class StormPhysicsSystem {
         ctx.arc(h.x, drawY, 11, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+      } else if (h.kind === 'debris') {
+        ctx.fillStyle = '#5a6b7c';
+        ctx.strokeStyle = '#9cb2c9';
+        ctx.lineWidth = 1.8;
+        ctx.fillRect(h.x - 14, drawY - 7, 28, 14);
+        ctx.strokeRect(h.x - 14, drawY - 7, 28, 14);
       } else {
         ctx.strokeStyle = '#5a3e28';
         ctx.lineWidth = 5;
@@ -468,12 +476,18 @@ export class StormPhysicsSystem {
     if (isSevere && context.player) {
       this._hazardSpawnTimer -= dt * (windSpeed / 320) * this.intensityMultiplier;
       if (this._hazardSpawnTimer <= 0) {
-        this._hazardSpawnTimer = 5.5 + Math.random() * 4.5;
+        this._hazardSpawnTimer = this.hurricaneMode ? 3.4 + Math.random() * 2.8 : 5.5 + Math.random() * 4.5;
         const angle = Math.random() * Math.PI * 2;
         const dist = 60 + Math.random() * 140;
         const hx = context.player.x + Math.cos(angle) * dist;
         const hy = context.player.y + Math.sin(angle) * dist;
-        const kind = Math.random() < 0.35 ? 'rock' : 'branch';
+        const kind = this.hurricaneMode
+          ? Math.random() < 0.65
+            ? 'debris'
+            : 'branch'
+          : Math.random() < 0.35
+            ? 'rock'
+            : 'branch';
         this.spawnFallingHazard(hx, hy, kind);
       }
     }

@@ -10,6 +10,7 @@ const LEVEL_ORDER = [
   'flooded_forest',
   'mountain_blizzard',
   'desert_sandstorm',
+  'coastal_hurricane',
 ];
 
 /**
@@ -337,7 +338,9 @@ export class TitleScene extends BaseScene {
               ? '#b4e0ff'
               : id === 'desert_sandstorm'
                 ? '#e6b15c'
-                : palette.accentCyan;
+                : id === 'coastal_hurricane'
+                  ? '#59a6ff'
+                  : palette.accentCyan;
       ctx.fillStyle = selected
         ? 'rgba(28, 48, 74, 0.96)'
         : hovered
@@ -433,7 +436,9 @@ export class TitleScene extends BaseScene {
               ? 'LVL 3 '
               : this._savedRun.levelId === 'desert_sandstorm'
                 ? 'LVL 4 '
-                : '';
+                : this._savedRun.levelId === 'coastal_hurricane'
+                  ? 'LVL 5 '
+                  : '';
       ctx.fillText(`CONTINUE (${lvlLbl}${diffLbl})`, w / 2, cBtn.y + 29);
       nextCtaY += 54;
     } else {

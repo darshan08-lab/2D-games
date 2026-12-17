@@ -22,6 +22,7 @@ export class LevelSystem {
       supplies: req.supplies ?? 3,
       totalSupplies: req.totalSupplies ?? 4,
       ruinCaches: req.ruinCaches ?? 3,
+      houseSalvage: req.houseSalvage ?? 3,
       warmGear: req.warmGear ?? 2,
       waterProtectedMin: req.waterProtectedMin ?? 2,
       foundations: req.foundations ?? 2,
@@ -111,7 +112,9 @@ export class LevelSystem {
         ? foundations >= this.targets.foundations &&
           barriers >= this.targets.shelterBarriers &&
           roofs >= this.targets.shelterRoofs
-        : this.id === 'mountain_blizzard' || this.id === 'desert_sandstorm'
+        : this.id === 'mountain_blizzard' ||
+            this.id === 'desert_sandstorm' ||
+            this.id === 'coastal_hurricane'
           ? foundations >= this.targets.foundations &&
             barriers >= this.targets.shelterBarriers &&
             roofs >= this.targets.shelterRoofs &&
@@ -143,7 +146,45 @@ export class LevelSystem {
 
     let objectives;
 
-    if (this.id === 'desert_sandstorm') {
+    if (this.id === 'coastal_hurricane') {
+      const salvageCount = this.lootedSupplyIds.length;
+      const salvageDone = salvageCount >= this.targets.houseSalvage;
+      const matDone =
+        this.collectedTotals.wood >= this.targets.wood &&
+        this.collectedTotals.stone >= this.targets.stone;
+      const hurricaneDone = stormDone && shelter.complete && (survival?.isAlive ?? true);
+
+      objectives = [
+        {
+          key: 'house_salvage',
+          label: 'Salvage Damaged Houses',
+          progress: `${Math.min(salvageCount, this.targets.houseSalvage)}/${this.targets.houseSalvage} Houses`,
+          done: salvageDone,
+        },
+        {
+          key: 'hurricane_gather',
+          label: 'Gather Timber & Stone',
+          progress: `Wood ${Math.min(this.collectedTotals.wood, this.targets.wood)}/${this.targets.wood}  Stone ${Math.min(this.collectedTotals.stone, this.targets.stone)}/${this.targets.stone}`,
+          done: matDone,
+        },
+        {
+          key: 'reinforced_shelter',
+          label: 'Build Reinforced Shelter',
+          progress: `Fnd ${Math.min(shelter.foundations, this.targets.foundations)}/${this.targets.foundations}  W ${Math.min(shelter.barriers, this.targets.shelterBarriers)}/${this.targets.shelterBarriers}  R ${Math.min(shelter.roofs, this.targets.shelterRoofs)}/${this.targets.shelterRoofs}  Sup ${Math.min(shelter.supports, this.targets.shelterSupports)}/${this.targets.shelterSupports}`,
+          done: shelter.complete,
+        },
+        {
+          key: 'hurricane_survive',
+          label: 'Survive Sea Surge & Winds',
+          progress: hurricaneDone
+            ? 'Survived!'
+            : stormPhase === 'active'
+              ? 'Hurricane Peak'
+              : 'Surge Rising',
+          done: hurricaneDone,
+        },
+      ];
+    } else if (this.id === 'desert_sandstorm') {
       const matDone =
         this.collectedTotals.wood >= this.targets.wood &&
         this.collectedTotals.stone >= this.targets.stone;

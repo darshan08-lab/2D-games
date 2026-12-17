@@ -71,14 +71,20 @@ export class TreeProp extends Entity {
     };
 
     const label =
-      variant === 'oak' ? 'Oak Tree' : variant === 'dead' ? 'Deadwood' : 'Pine Tree';
+      variant === 'oak'
+        ? 'Oak Tree'
+        : variant === 'palm'
+          ? 'Palm Tree'
+          : variant === 'dead'
+            ? 'Deadwood'
+            : 'Pine Tree';
     applyResourceNodeMixin(this, {
       resourceLabel: label,
       requiredTool: 'axe',
       gatherAction: 'chop',
       gatherDuration: 0.72,
       interactRadius: 24 * scale,
-      yields: { wood: variant === 'dead' ? 2 : 3 },
+      yields: variant === 'palm' ? { wood: 3, leaves: 2 } : { wood: variant === 'dead' ? 2 : 3 },
       burstColor: '#c98b55',
       respawnDuration: 28,
     });
@@ -153,6 +159,8 @@ export class TreeProp extends Entity {
 
     if (this.variant === 'oak') {
       this._renderOakCanopy(ctx, s, leanX, leanY);
+    } else if (this.variant === 'palm') {
+      this._renderPalmCanopy(ctx, s, leanX, leanY);
     } else {
       this._renderPineCanopy(ctx, s, leanX, leanY);
     }
@@ -196,6 +204,37 @@ export class TreeProp extends Entity {
       ctx.arc(lx + swayX * 0.55, ly + swayY * 0.55, lr, 0, Math.PI * 2);
       ctx.fill();
     }
+  }
+
+  _renderPalmCanopy(ctx, s, swayX, swayY = 0) {
+    // Slightly curved coastal palm trunk leaning with wind
+    ctx.strokeStyle = '#6e523a';
+    ctx.lineWidth = 7 * s;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(swayX * 0.65, -8 * s + swayY * 0.65);
+    ctx.stroke();
+
+    const cx = swayX * 0.9;
+    const cy = -8 * s + swayY * 0.9;
+    ctx.strokeStyle = '#2d6b3f';
+    ctx.lineWidth = 5 * s;
+    for (let i = 0; i < 6; i += 1) {
+      const a = (i / 6) * Math.PI * 2 + 0.3;
+      const tipX = cx + Math.cos(a) * 28 * s + swayX * 0.4;
+      const tipY = cy + Math.sin(a) * 24 * s + swayY * 0.4;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(tipX, tipY);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = '#4f3a24';
+    ctx.beginPath();
+    ctx.arc(cx - 3 * s, cy + 3 * s, 4 * s, 0, Math.PI * 2);
+    ctx.arc(cx + 3 * s, cy + 3 * s, 4 * s, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   _renderDeadSnag(ctx, s) {

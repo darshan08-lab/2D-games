@@ -26,6 +26,7 @@ export class WeatherSystem {
     this.mobileMode = Boolean(options.mobileMode);
     this.snowMode = Boolean(options.snowMode);
     this.sandMode = Boolean(options.sandMode);
+    this.hurricaneMode = Boolean(options.hurricaneMode);
 
     this.transitionSpeed = this.config.transitionSpeed ?? 1.15;
     this.windTime = 0;
@@ -113,7 +114,7 @@ export class WeatherSystem {
       activeClouds: this.activeCloudCount,
       mobileMode: this.mobileMode,
       drawBatches: this._drawBatchesLastFrame,
-      windSpeed: Math.round(this.current.windSpeed),
+      windSpeed: Math.round(Math.hypot(this.windVx, this.windVy)),
       windDirection: this.getWindDirectionLabel(),
     };
   }
@@ -431,13 +432,14 @@ export class WeatherSystem {
   }
 
   _updateWindVector() {
-    // Oscillating wind direction around windBaseAngle
+    // Oscillating wind direction around windBaseAngle (boosted in hurricaneMode)
+    const mult = this.hurricaneMode && this.current.windSpeed >= 220 ? 1.32 : 1.0;
     this.windAngle =
       this.current.windBaseAngle +
       Math.sin(this.windTime * 0.42) * 0.36 +
       Math.cos(this.windTime * 0.9) * 0.12;
-    this.windVx = Math.cos(this.windAngle) * this.current.windSpeed;
-    this.windVy = Math.sin(this.windAngle) * this.current.windSpeed;
+    this.windVx = Math.cos(this.windAngle) * this.current.windSpeed * mult;
+    this.windVy = Math.sin(this.windAngle) * this.current.windSpeed * mult;
   }
 
   _initPools() {
