@@ -8,6 +8,7 @@ import { BlizzardWorld } from '../world/BlizzardWorld.js';
 import { DesertWorld } from '../world/DesertWorld.js';
 import { CoastalWorld } from '../world/CoastalWorld.js';
 import { LightningValleyWorld } from '../world/LightningValleyWorld.js';
+import { FrozenWildernessWorld } from '../world/FrozenWildernessWorld.js';
 import { InventorySystem } from '../systems/InventorySystem.js';
 import { GatheringSystem } from '../systems/GatheringSystem.js';
 import { CraftingSystem } from '../systems/CraftingSystem.js';
@@ -159,8 +160,9 @@ export class ShelterScene extends BaseScene {
     const isSandstorm = this.levelId === 'desert_sandstorm';
     const isHurricane = this.levelId === 'coastal_hurricane';
     const isLightning = this.levelId === 'lightning_valley';
+    const isFrozen = this.levelId === 'frozen_wilderness';
     const hasLevelConfig =
-      isCampsite || isFlooded || isBlizzard || isSandstorm || isHurricane || isLightning;
+      isCampsite || isFlooded || isBlizzard || isSandstorm || isHurricane || isLightning || isFrozen;
     const diffPrepScale =
       diffId === 'easy' ? 1.25 : diffId === 'normal' ? 1.0 : 0.85;
     const prepDur =
@@ -183,7 +185,7 @@ export class ShelterScene extends BaseScene {
       viewportWidth: context.scaler?.logicalWidth ?? context.config.logicalWidth,
       viewportHeight: context.scaler?.logicalHeight ?? context.config.logicalHeight,
       mobileMode: this._isMobileViewport(context),
-      snowMode: isBlizzard,
+      snowMode: isBlizzard || isFrozen,
       sandMode: isSandstorm,
       hurricaneMode: isHurricane,
     });
@@ -191,7 +193,7 @@ export class ShelterScene extends BaseScene {
     this.weather.setCondition(
       isFlooded
         ? 'heavy_rain'
-        : isBlizzard
+        : isBlizzard || isFrozen
           ? 'strong_winds'
           : isSandstorm
             ? 'sunny'
@@ -205,13 +207,13 @@ export class ShelterScene extends BaseScene {
     this.survival = new SurvivalSystem(this.inventory, context.events, {
       difficulty: this.difficulty,
       survivalConfig: context.config.survival,
-      temperatureMode: isBlizzard,
+      temperatureMode: isBlizzard || isFrozen,
       heatMode: isSandstorm,
     });
     this._freezeWarned = false;
     this._surgeWarned = false;
 
-    this._stormGustTimer = isFlooded || isBlizzard || isSandstorm || isHurricane ? 14 : 22;
+    this._stormGustTimer = isFlooded || isBlizzard || isSandstorm || isHurricane || isFrozen ? 12 : 22;
     this._lightningTimer = 7;
 
     this.world = isCampsite
@@ -226,7 +228,9 @@ export class ShelterScene extends BaseScene {
               ? new CoastalWorld(worldBounds)
               : isLightning
                 ? new LightningValleyWorld(worldBounds)
-                : new WildernessWorld(worldBounds);
+                : isFrozen
+                  ? new FrozenWildernessWorld(worldBounds)
+                  : new WildernessWorld(worldBounds);
     const built = this.world.populate(this.entities);
     this.colliders = built.colliders;
     this.shelterBounds = built.shelterBounds;
@@ -257,7 +261,8 @@ export class ShelterScene extends BaseScene {
     }
 
     this.stormPhysics = new StormPhysicsSystem(this.structural, context.events, {
-      intensityMultiplier: this.difficulty.stormIntensityMultiplier * (isHurricane ? 1.2 : 1),
+      intensityMultiplier:
+        this.difficulty.stormIntensityMultiplier * (isHurricane || isFrozen ? 1.2 : 1),
       floodSurgeMode: isFlooded,
       hurricaneMode: isHurricane,
       lightningMode: isLightning,
@@ -312,6 +317,8 @@ export class ShelterScene extends BaseScene {
       this._showToast('Level 5: Salvage village houses, avoid surge shore & build a reinforced shelter!');
     } else if (isLightning) {
       this._showToast('Level 6: Gather timber/stone, dodge strike zones & build a grounded shelter!');
+    } else if (isFrozen) {
+      this._showToast('Level 7: Search abandoned cabins, keep fire lit & repair snowstorm damage!');
     }
     context.camera.centerOn(this.player.x, this.player.y);
     this.construction.aimInFrontOfPlayer(this.player);
@@ -743,7 +750,8 @@ export class ShelterScene extends BaseScene {
     );
     const insulatedShelter = Boolean(
       shelterStatus.sheltered &&
-        this.levelSystem?.id === 'mountain_blizzard' &&
+        (this.levelSystem?.id === 'mountain_blizzard' ||
+          this.levelSystem?.id === 'frozen_wilderness') &&
         this.levelSystem.evaluateShelter(this.construction?.placedPieces ?? []).complete
     );
     const sandProtected = Boolean(
@@ -794,7 +802,7 @@ export class ShelterScene extends BaseScene {
           this.storm.phase === 'preparation' &&
           (targetCond === 'sunny' || targetCond === 'cloudy' || targetCond === 'light_rain')
             ? 'heavy_rain'
-            : this.levelId === 'mountain_blizzard' &&
+            : (this.levelId === 'mountain_blizzard' || this.levelId === 'frozen_wilderness') &&
                 this.storm.phase === 'preparation' &&
                 targetCond !== 'thunderstorm'
               ? 'strong_winds'
@@ -828,12 +836,16 @@ export class ShelterScene extends BaseScene {
         if (this.storm?.phase === 'active' && this.construction?.placedPieces.length > 0) {
           this._stormGustTimer -= dt;
           if (this._stormGustTimer <= 0) {
-            this._stormGustTimer = this.levelId === 'coastal_hurricane' ? 10 : 14;
+            this._stormGustTimer =
+              this.levelId === 'coastal_hurricane' || this.levelId === 'frozen_wilderness' ? 10 : 14;
             this.weather?.triggerLightning(0.35);
-            camera.shake(this.levelId === 'coastal_hurricane' ? 9 : 7, 0.3);
+            camera.shake(
+              this.levelId === 'coastal_hurricane' || this.levelId === 'frozen_wilderness' ? 9 : 7,
+              0.3
+            );
             this.structural.applyStormDamage(
               this.construction.placedPieces,
-              (this.levelId === 'coastal_hurricane' ? 20 : 16) *
+              (this.levelId === 'coastal_hurricane' || this.levelId === 'frozen_wilderness' ? 20 : 16) *
                 (this.difficulty?.stormIntensityMultiplier ?? 1),
               simContext
             );
@@ -869,7 +881,11 @@ export class ShelterScene extends BaseScene {
       }
     }
 
-    if (this.levelId === 'mountain_blizzard' && this.survival?.temperatureMode && this.survival.isAlive) {
+    if (
+      (this.levelId === 'mountain_blizzard' || this.levelId === 'frozen_wilderness') &&
+      this.survival?.temperatureMode &&
+      this.survival.isAlive
+    ) {
       if (!this._freezeWarned && this.survival.warmth <= 22) {
         this._freezeWarned = true;
         this._showToast('Freezing! Get near a campfire or inside insulated shelter!');
@@ -1090,6 +1106,9 @@ export class ShelterScene extends BaseScene {
       return { ok: false, reason: 'none-nearby' };
     }
     const res = this.structural.repairPiece(damaged, { gathering: this.gathering });
+    if (res.ok) {
+      this.levelSystem?.recordRepair(1);
+    }
     this._showToast(res.message);
     return res;
   }
@@ -2363,6 +2382,9 @@ export class ShelterScene extends BaseScene {
         { rect: this.world.cottageBounds, color: '#52687d' },
         { rect: this.world.storeBounds, color: '#4e6378' },
         { rect: this.world.lighthouseBounds, color: '#5f7387' },
+        { rect: this.world.northCabinBounds, color: '#6b533b' },
+        { rect: this.world.eastCabinBounds, color: '#6b533b' },
+        { rect: this.world.southCabinBounds, color: '#6b533b' },
       ];
       if (this.world.oceanStartX) {
         ctx.fillStyle = 'rgba(20, 74, 110, 0.78)';
@@ -2497,11 +2519,12 @@ export class ShelterScene extends BaseScene {
     const isSandstorm = this.levelId === 'desert_sandstorm';
     const isHurricane = this.levelId === 'coastal_hurricane';
     const isLightning = this.levelId === 'lightning_valley';
+    const isFrozen = this.levelId === 'frozen_wilderness';
     const waterStage =
       (isFlooded || isHurricane) && this.stormPhysics ? this.stormPhysics.getWaterLevelStage() : null;
     const hasMeter =
       Boolean(waterStage) ||
-      ((isBlizzard || isSandstorm) && Boolean(this.survival)) ||
+      ((isBlizzard || isSandstorm || isFrozen) && Boolean(this.survival)) ||
       (isLightning && Boolean(this.stormPhysics));
     const extraH = hasMeter ? 26 : 0;
     const cardH = 30 + status.objectives.length * 30 + extraH;
@@ -2514,17 +2537,19 @@ export class ShelterScene extends BaseScene {
     ctx.fill();
     ctx.stroke();
 
-    const lvlTag = isLightning
-      ? 'LVL 6'
-      : isHurricane
-        ? 'LVL 5'
-        : isSandstorm
-          ? 'LVL 4'
-          : isBlizzard
-            ? 'LVL 3'
-            : isFlooded
-              ? 'LVL 2'
-              : 'LVL 1';
+    const lvlTag = isFrozen
+      ? 'LVL 7'
+      : isLightning
+        ? 'LVL 6'
+        : isHurricane
+          ? 'LVL 5'
+          : isSandstorm
+            ? 'LVL 4'
+            : isBlizzard
+              ? 'LVL 3'
+              : isFlooded
+                ? 'LVL 2'
+                : 'LVL 1';
     ctx.fillStyle = palette.warmLantern;
     ctx.font = '700 10.5px Consolas, monospace';
     ctx.fillText(
@@ -2552,7 +2577,7 @@ export class ShelterScene extends BaseScene {
       ctx.fillStyle = waterStage.pct >= 65 ? palette.danger : palette.accentCyan;
       ctx.fillRect(x + 10, y + 40, Math.max(2, ((width - 20) * waterStage.pct) / 100), 5);
       objStartY += extraH;
-    } else if (isBlizzard && this.survival) {
+    } else if ((isBlizzard || isFrozen) && this.survival) {
       const warmPct = Math.round(this.survival.warmth);
       ctx.fillStyle = warmPct <= 25 ? palette.danger : '#73c8ff';
       ctx.font = '700 10px Consolas, monospace';
@@ -2944,17 +2969,20 @@ export class ShelterScene extends BaseScene {
     const isSandstorm = this.levelId === 'desert_sandstorm';
     const isHurricane = this.levelId === 'coastal_hurricane';
     const isLightning = this.levelId === 'lightning_valley';
-    const lvlShort = isLightning
-      ? 'LEVEL 6'
-      : isHurricane
-        ? 'LEVEL 5'
-        : isSandstorm
-          ? 'LEVEL 4'
-          : isBlizzard
-            ? 'LEVEL 3'
-            : isFlooded
-              ? 'LEVEL 2'
-              : 'LEVEL 1';
+    const isFrozen = this.levelId === 'frozen_wilderness';
+    const lvlShort = isFrozen
+      ? 'LEVEL 7'
+      : isLightning
+        ? 'LEVEL 6'
+        : isHurricane
+          ? 'LEVEL 5'
+          : isSandstorm
+            ? 'LEVEL 4'
+            : isBlizzard
+              ? 'LEVEL 3'
+              : isFlooded
+                ? 'LEVEL 2'
+                : 'LEVEL 1';
     const panelW = Math.min(480, w - 28);
     const panelH = levelStatus ? 410 : 330;
     const px = w / 2 - panelW / 2;
@@ -2997,7 +3025,7 @@ export class ShelterScene extends BaseScene {
     const peakDepth =
       (isFlooded || isHurricane) && this.stormPhysics
         ? `   |   Peak Surge: ${(0.12 + this.stormPhysics.peakFloodLevel * 1.28).toFixed(2)}m`
-        : isBlizzard && this.survival
+        : (isBlizzard || isFrozen) && this.survival
           ? `   |   Warmth: ${Math.round(this.survival.warmth)}%`
           : isSandstorm && this.inventory
             ? `   |   Water Safe: ${this.inventory.getCount('water')}`

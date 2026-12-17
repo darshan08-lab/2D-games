@@ -12,6 +12,7 @@ const LEVEL_ORDER = [
   'desert_sandstorm',
   'coastal_hurricane',
   'lightning_valley',
+  'frozen_wilderness',
 ];
 
 /**
@@ -297,7 +298,7 @@ export class TitleScene extends BaseScene {
 
     // Mode / Level selector pills (1 row on wide desktop, 2 tidy rows on narrow viewports)
     const levels = context.config.levels ?? {};
-    const narrow = w < 960;
+    const narrow = w < 1120;
     const lvlGap = narrow ? 6 : 10;
     const cols = narrow ? 4 : LEVEL_ORDER.length;
     const lvlW = narrow
@@ -343,7 +344,9 @@ export class TitleScene extends BaseScene {
                   ? '#59a6ff'
                   : id === 'lightning_valley'
                     ? '#a3d8ff'
-                    : palette.accentCyan;
+                    : id === 'frozen_wilderness'
+                      ? '#88e0f5'
+                      : palette.accentCyan;
       ctx.fillStyle = selected
         ? 'rgba(28, 48, 74, 0.96)'
         : hovered
@@ -443,7 +446,9 @@ export class TitleScene extends BaseScene {
                   ? 'LVL 5 '
                   : this._savedRun.levelId === 'lightning_valley'
                     ? 'LVL 6 '
-                    : '';
+                    : this._savedRun.levelId === 'frozen_wilderness'
+                      ? 'LVL 7 '
+                      : '';
       ctx.fillText(`CONTINUE (${lvlLbl}${diffLbl})`, w / 2, cBtn.y + 29);
       nextCtaY += 54;
     } else {

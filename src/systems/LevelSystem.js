@@ -23,12 +23,14 @@ export class LevelSystem {
       totalSupplies: req.totalSupplies ?? 4,
       ruinCaches: req.ruinCaches ?? 3,
       houseSalvage: req.houseSalvage ?? 3,
+      cabinsSearched: req.cabinsSearched ?? 3,
       warmGear: req.warmGear ?? 2,
       waterProtectedMin: req.waterProtectedMin ?? 2,
       foundations: req.foundations ?? 2,
       shelterBarriers: req.shelterBarriers ?? 2,
       shelterRoofs: req.shelterRoofs ?? 1,
       shelterSupports: req.shelterSupports ?? 1,
+      repairsNeeded: req.repairsNeeded ?? 2,
     };
 
     this.collectedTotals = {
@@ -39,6 +41,7 @@ export class LevelSystem {
       warmGear: 0,
     };
     this.lootedSupplyIds = [];
+    this.repairsCount = 0;
     this.waterIntrusionEvents = 0;
     this.stormSurvived = false;
     this._completedKeys = new Set();
@@ -90,6 +93,17 @@ export class LevelSystem {
   }
 
   /**
+   * Records successful shelter repairs during storm waves.
+   * @param {number} [count=1]
+   */
+  recordRepair(count = 1) {
+    const qty = Math.max(0, Math.floor(count));
+    if (qty > 0) {
+      this.repairsCount += qty;
+    }
+  }
+
+  /**
    * Evaluates shelter pieces currently standing (excluding destroyed pieces).
    * @param {Array<object>} placedPieces
    */
@@ -115,7 +129,8 @@ export class LevelSystem {
         : this.id === 'mountain_blizzard' ||
             this.id === 'desert_sandstorm' ||
             this.id === 'coastal_hurricane' ||
-            this.id === 'lightning_valley'
+            this.id === 'lightning_valley' ||
+            this.id === 'frozen_wilderness'
           ? foundations >= this.targets.foundations &&
             barriers >= this.targets.shelterBarriers &&
             roofs >= this.targets.shelterRoofs &&
@@ -147,7 +162,48 @@ export class LevelSystem {
 
     let objectives;
 
-    if (this.id === 'lightning_valley') {
+    if (this.id === 'frozen_wilderness') {
+      const cabinsCount = this.lootedSupplyIds.length;
+      const cabinsDone = cabinsCount >= this.targets.cabinsSearched;
+      const matDone =
+        this.collectedTotals.wood >= this.targets.wood &&
+        this.collectedTotals.stone >= this.targets.stone;
+      const warmPct = Math.round(survival?.warmth ?? 100);
+      const repairsDone = this.repairsCount >= this.targets.repairsNeeded;
+      const frozenDone =
+        stormDone &&
+        shelter.complete &&
+        repairsDone &&
+        warmPct > 0 &&
+        (survival?.isAlive ?? true);
+
+      objectives = [
+        {
+          key: 'search_cabins',
+          label: 'Search Abandoned Cabins',
+          progress: `${Math.min(cabinsCount, this.targets.cabinsSearched)}/${this.targets.cabinsSearched} Cabins`,
+          done: cabinsDone,
+        },
+        {
+          key: 'frozen_gather',
+          label: 'Collect Firewood & Stone',
+          progress: `Wood ${Math.min(this.collectedTotals.wood, this.targets.wood)}/${this.targets.wood}  Stone ${Math.min(this.collectedTotals.stone, this.targets.stone)}/${this.targets.stone}`,
+          done: matDone,
+        },
+        {
+          key: 'frozen_shelter',
+          label: 'Build Durable Insulated Shelter',
+          progress: `Fnd ${Math.min(shelter.foundations, this.targets.foundations)}/${this.targets.foundations}  W ${Math.min(shelter.barriers, this.targets.shelterBarriers)}/${this.targets.shelterBarriers}  R ${Math.min(shelter.roofs, this.targets.shelterRoofs)}/${this.targets.shelterRoofs}  Sup ${Math.min(shelter.supports, this.targets.shelterSupports)}/${this.targets.shelterSupports}`,
+          done: shelter.complete,
+        },
+        {
+          key: 'frozen_repair_survive',
+          label: 'Repair Shelter & Endure Freeze',
+          progress: `Repairs ${Math.min(this.repairsCount, this.targets.repairsNeeded)}/${this.targets.repairsNeeded} • Warmth ${warmPct}%`,
+          done: frozenDone,
+        },
+      ];
+    } else if (this.id === 'lightning_valley') {
       const matDone =
         this.collectedTotals.wood >= this.targets.wood &&
         this.collectedTotals.stone >= this.targets.stone &&
@@ -408,6 +464,7 @@ export class LevelSystem {
       levelId: this.id,
       collectedTotals: { ...this.collectedTotals },
       lootedSupplyIds: [...this.lootedSupplyIds],
+      repairsCount: this.repairsCount,
       waterIntrusionEvents: this.waterIntrusionEvents,
       stormSurvived: this.stormSurvived,
     };
@@ -431,6 +488,7 @@ export class LevelSystem {
         }
       }
     }
+    this.repairsCount = data.repairsCount ?? 0;
     this.waterIntrusionEvents = data.waterIntrusionEvents ?? 0;
     this.stormSurvived = Boolean(data.stormSurvived);
   }
