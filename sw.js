@@ -1,4 +1,4 @@
-const CACHE_NAME = 'storm-shelter-cache-v4';
+const CACHE_NAME = 'storm-shelter-cache-v5';
 
 const PRECACHE_URLS = [
   './',
@@ -43,6 +43,7 @@ const PRECACHE_URLS = [
   './src/ui/SettingsModal.js',
   './src/world/BlizzardWorld.js',
   './src/world/CampsiteWorld.js',
+  './src/world/DesertWorld.js',
   './src/world/FloodedForestWorld.js',
   './src/world/WildernessWorld.js',
 ];

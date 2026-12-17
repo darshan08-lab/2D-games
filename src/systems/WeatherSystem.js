@@ -25,6 +25,7 @@ export class WeatherSystem {
     this.viewportHeight = options.viewportHeight ?? GAME_CONFIG.logicalHeight;
     this.mobileMode = Boolean(options.mobileMode);
     this.snowMode = Boolean(options.snowMode);
+    this.sandMode = Boolean(options.sandMode);
 
     this.transitionSpeed = this.config.transitionSpeed ?? 1.15;
     this.windTime = 0;
@@ -288,6 +289,34 @@ export class WeatherSystem {
           this._drawBatchesLastFrame += 1;
         }
         ctx.restore();
+      } else if (this.sandMode) {
+        const gustX = (this.windVx || -240) * 0.045;
+        const alphaScale = Math.min(1, 0.38 + this.current.windSpeed / 420);
+
+        ctx.save();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = `rgba(224, 182, 114, ${(0.34 * alphaScale).toFixed(2)})`;
+        ctx.beginPath();
+        for (let i = 0; i < rainCount; i += 2) {
+          const d = this.rainPool[i];
+          ctx.moveTo(d.x, d.y);
+          ctx.lineTo(d.x + gustX, d.y + 3);
+        }
+        ctx.stroke();
+        this._drawBatchesLastFrame += 1;
+
+        if (rainCount > 1) {
+          ctx.fillStyle = `rgba(242, 206, 142, ${(0.45 * alphaScale).toFixed(2)})`;
+          ctx.beginPath();
+          for (let i = 1; i < rainCount; i += 2) {
+            const d = this.rainPool[i];
+            ctx.moveTo(d.x + 1.8, d.y);
+            ctx.arc(d.x, d.y, 1.8, 0, Math.PI * 2);
+          }
+          ctx.fill();
+          this._drawBatchesLastFrame += 1;
+        }
+        ctx.restore();
       } else {
         const slantX = this.windVx * 0.028;
         const alphaScale = Math.min(1, 0.35 + this.current.rainIntensity * 0.55);
@@ -369,10 +398,14 @@ export class WeatherSystem {
           playerScreenPos.y,
           outerR
         );
-        const fogRgb = this.snowMode ? '168, 202, 232' : '6, 12, 22';
-        const fogInner = this.snowMode ? darkness * 0.08 : darkness * 0.12;
-        const fogMid = this.snowMode ? darkness * 0.42 : darkness * 0.58;
-        const fogOuter = this.snowMode ? darkness * 0.78 : darkness;
+        const fogRgb = this.snowMode
+          ? '168, 202, 232'
+          : this.sandMode
+            ? '196, 146, 78'
+            : '6, 12, 22';
+        const fogInner = this.snowMode || this.sandMode ? darkness * 0.1 : darkness * 0.12;
+        const fogMid = this.snowMode || this.sandMode ? darkness * 0.48 : darkness * 0.58;
+        const fogOuter = this.snowMode || this.sandMode ? darkness * 0.84 : darkness;
         fogGrad.addColorStop(0, `rgba(${fogRgb}, ${fogInner.toFixed(3)})`);
         fogGrad.addColorStop(0.5, `rgba(${fogRgb}, ${fogMid.toFixed(3)})`);
         fogGrad.addColorStop(1, `rgba(${fogRgb}, ${fogOuter.toFixed(3)})`);
@@ -381,7 +414,9 @@ export class WeatherSystem {
       } else {
         ctx.fillStyle = this.snowMode
           ? `rgba(168, 202, 232, ${(darkness * 0.68).toFixed(3)})`
-          : `rgba(5, 10, 18, ${darkness.toFixed(3)})`;
+          : this.sandMode
+            ? `rgba(196, 146, 78, ${(darkness * 0.72).toFixed(3)})`
+            : `rgba(5, 10, 18, ${darkness.toFixed(3)})`;
         ctx.fillRect(0, 0, w, h);
       }
     }

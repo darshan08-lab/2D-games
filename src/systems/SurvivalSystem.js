@@ -27,6 +27,7 @@ export class SurvivalSystem {
     this.maxEnergy = this.config.maxEnergy ?? 100;
     this.maxWarmth = 100;
     this.temperatureMode = Boolean(options.temperatureMode);
+    this.heatMode = Boolean(options.heatMode);
 
     this.reset();
   }
@@ -47,6 +48,8 @@ export class SurvivalSystem {
     this.coldInsulation = 0;
     this.ambientTempC = -6;
     this.windChillC = -12;
+    this.heatC = 42;
+    this._evaporateTimer = 18;
     this.isResting = false;
     this.isAlive = true;
     this.isExposedToStorm = false;
@@ -183,11 +186,18 @@ export class SurvivalSystem {
 
     const coldFactor = exposedInRain ? 1 + rainIntensity * 0.35 : 1;
 
+    const heatThirstMult = this.heatMode
+      ? sheltered
+        ? 0.55
+        : 1.55
+      : 1.0;
+
     // 1. Hunger & Thirst drain over time
     const hungerRate = (this.config.hungerDrainPerSec ?? 0.48) * diffDrain * activityMult * coldFactor;
     const thirstRate =
       (this.config.thirstDrainPerSec ?? 0.62) *
       diffDrain *
+      heatThirstMult *
       (player?.isSprinting ? 1.6 : player?.isWading ? 1.3 : this.isResting ? 0.55 : 1.0);
 
     this.hunger = Math.max(0, this.hunger - hungerRate * safeDt);
@@ -241,6 +251,27 @@ export class SurvivalSystem {
       }
 
       this.warmth = Math.max(0, Math.min(this.maxWarmth, this.warmth + warmthDeltaPerSec * safeDt));
+    }
+
+    // 4b. Extreme desert heat & water supply protection (Level 4: The Desert Sandstorm)
+    if (this.heatMode) {
+      const windSpeed = weather?.current?.windSpeed ?? 120;
+      const stormActive = context.storm?.phase === 'active' || stormDps >= 2;
+      const sandProtected = Boolean(context.sandProtected);
+      const targetHeat = sandProtected ? 30 : stormActive ? 54 : 42 + Math.min(6, windSpeed / 60);
+      this.heatC += (targetHeat - this.heatC) * Math.min(1, safeDt * 1.5);
+
+      if (!sandProtected && (stormActive || windSpeed >= 220)) {
+        this._evaporateTimer -= safeDt;
+        if (this._evaporateTimer <= 0) {
+          this._evaporateTimer = 18;
+          if (this.inventory.getCount('water') > 0 && this.inventory.consumeBundle({ water: 1 })) {
+            context.showToast?.('Exposed water lost to sandstorm heat! Shield supplies inside shelter!');
+          }
+        }
+      } else {
+        this._evaporateTimer = Math.min(18, this._evaporateTimer + safeDt * 0.5);
+      }
     }
 
     // 5. Health changes from starvation, dehydration, freezing, storm exposure, or safe recovery

@@ -5,6 +5,7 @@ import { WildernessWorld } from '../world/WildernessWorld.js';
 import { CampsiteWorld } from '../world/CampsiteWorld.js';
 import { FloodedForestWorld } from '../world/FloodedForestWorld.js';
 import { BlizzardWorld } from '../world/BlizzardWorld.js';
+import { DesertWorld } from '../world/DesertWorld.js';
 import { InventorySystem } from '../systems/InventorySystem.js';
 import { GatheringSystem } from '../systems/GatheringSystem.js';
 import { CraftingSystem } from '../systems/CraftingSystem.js';
@@ -153,7 +154,8 @@ export class ShelterScene extends BaseScene {
     const isCampsite = this.levelId === 'abandoned_campsite';
     const isFlooded = this.levelId === 'flooded_forest';
     const isBlizzard = this.levelId === 'mountain_blizzard';
-    const hasLevelConfig = isCampsite || isFlooded || isBlizzard;
+    const isSandstorm = this.levelId === 'desert_sandstorm';
+    const hasLevelConfig = isCampsite || isFlooded || isBlizzard || isSandstorm;
     const diffPrepScale =
       diffId === 'easy' ? 1.25 : diffId === 'normal' ? 1.0 : 0.85;
     const prepDur =
@@ -177,6 +179,7 @@ export class ShelterScene extends BaseScene {
       viewportHeight: context.scaler?.logicalHeight ?? context.config.logicalHeight,
       mobileMode: this._isMobileViewport(context),
       snowMode: isBlizzard,
+      sandMode: isSandstorm,
     });
     this._weatherManualMode = false;
     this.weather.setCondition(
@@ -184,17 +187,20 @@ export class ShelterScene extends BaseScene {
         ? 'heavy_rain'
         : isBlizzard
           ? 'strong_winds'
-          : this.storm.getTargetWeatherCondition(),
+          : isSandstorm
+            ? 'sunny'
+            : this.storm.getTargetWeatherCondition(),
       true
     );
     this.survival = new SurvivalSystem(this.inventory, context.events, {
       difficulty: this.difficulty,
       survivalConfig: context.config.survival,
       temperatureMode: isBlizzard,
+      heatMode: isSandstorm,
     });
     this._freezeWarned = false;
 
-    this._stormGustTimer = isFlooded || isBlizzard ? 16 : 22;
+    this._stormGustTimer = isFlooded || isBlizzard || isSandstorm ? 16 : 22;
     this._lightningTimer = 7;
 
     this.world = isCampsite
@@ -203,7 +209,9 @@ export class ShelterScene extends BaseScene {
         ? new FloodedForestWorld(worldBounds)
         : isBlizzard
           ? new BlizzardWorld(worldBounds)
-          : new WildernessWorld(worldBounds);
+          : isSandstorm
+            ? new DesertWorld(worldBounds)
+            : new WildernessWorld(worldBounds);
     const built = this.world.populate(this.entities);
     this.colliders = built.colliders;
     this.shelterBounds = built.shelterBounds;
@@ -281,6 +289,8 @@ export class ShelterScene extends BaseScene {
       this._showToast('Level 2: Collect floating wood, build elevated shelter & avoid deep water!');
     } else if (isBlizzard) {
       this._showToast('Level 3: Collect dry wood/rocks, find warm gear, build insulated shelter & keep warm!');
+    } else if (isSandstorm) {
+      this._showToast('Level 4: Search desert ruins, shield water & build sand-resistant shelter!');
     }
     context.camera.centerOn(this.player.x, this.player.y);
     this.construction.aimInFrontOfPlayer(this.player);
@@ -715,6 +725,11 @@ export class ShelterScene extends BaseScene {
         this.levelSystem?.id === 'mountain_blizzard' &&
         this.levelSystem.evaluateShelter(this.construction?.placedPieces ?? []).complete
     );
+    const sandProtected = Boolean(
+      shelterStatus.sheltered &&
+        this.levelSystem?.id === 'desert_sandstorm' &&
+        this.levelSystem.evaluateShelter(this.construction?.placedPieces ?? []).complete
+    );
 
     const simContext = {
       ...context,
@@ -732,6 +747,7 @@ export class ShelterScene extends BaseScene {
       nearCampfire,
       stokedCampfire,
       insulatedShelter,
+      sandProtected,
       placedPieces: this.construction?.placedPieces ?? [],
       showToast: (msg) => this._showToast(msg),
     };
@@ -760,7 +776,11 @@ export class ShelterScene extends BaseScene {
                 this.storm.phase === 'preparation' &&
                 targetCond !== 'thunderstorm'
               ? 'strong_winds'
-              : targetCond;
+              : this.levelId === 'desert_sandstorm' &&
+                  this.storm.phase === 'preparation' &&
+                  targetCond !== 'sunny'
+                ? 'strong_winds'
+                : targetCond;
         this.weather.setCondition(levelCond);
       }
       this.weather.update(dt, simContext);
@@ -790,6 +810,13 @@ export class ShelterScene extends BaseScene {
               16 * (this.difficulty?.stormIntensityMultiplier ?? 1),
               simContext
             );
+            if (this.levelId === 'desert_sandstorm' && this.player) {
+              this.stormPhysics.spawnFallingHazard(
+                this.player.x + 84,
+                this.player.y - 24,
+                'rock'
+              );
+            }
           }
         }
       }
@@ -823,7 +850,8 @@ export class ShelterScene extends BaseScene {
         this.construction?.placedPieces ?? [],
         this.storm?.phase ?? 'preparation',
         this.stormPhysics,
-        this.survival
+        this.survival,
+        this.inventory
       );
       if (levelStatus.newlyCompleted.length > 0 && this.storm?.phase !== 'ended') {
         const doneObj = levelStatus.newlyCompleted[0];
@@ -2277,6 +2305,9 @@ export class ShelterScene extends BaseScene {
         { rect: this.world.rangerCabinBounds, color: '#705540' },
         { rect: this.world.fuelGarageBounds, color: '#586e85' },
         { rect: this.world.relayRuinsBounds, color: '#4d6175' },
+        { rect: this.world.outpostBounds, color: '#705840' },
+        { rect: this.world.caravanBounds, color: '#6b533b' },
+        { rect: this.world.cisternBounds, color: '#5e4c38' },
       ];
       for (const b of buildings) {
         if (!b.rect) continue;
@@ -2386,12 +2417,14 @@ export class ShelterScene extends BaseScene {
       this.construction?.placedPieces ?? [],
       this.storm?.phase ?? 'preparation',
       this.stormPhysics,
-      this.survival
+      this.survival,
+      this.inventory
     );
     const isFlooded = this.levelId === 'flooded_forest';
     const isBlizzard = this.levelId === 'mountain_blizzard';
+    const isSandstorm = this.levelId === 'desert_sandstorm';
     const waterStage = isFlooded && this.stormPhysics ? this.stormPhysics.getWaterLevelStage() : null;
-    const hasMeter = Boolean(waterStage) || (isBlizzard && Boolean(this.survival));
+    const hasMeter = Boolean(waterStage) || ((isBlizzard || isSandstorm) && Boolean(this.survival));
     const extraH = hasMeter ? 26 : 0;
     const cardH = 30 + status.objectives.length * 30 + extraH;
 
@@ -2403,7 +2436,7 @@ export class ShelterScene extends BaseScene {
     ctx.fill();
     ctx.stroke();
 
-    const lvlTag = isBlizzard ? 'LVL 3' : isFlooded ? 'LVL 2' : 'LVL 1';
+    const lvlTag = isSandstorm ? 'LVL 4' : isBlizzard ? 'LVL 3' : isFlooded ? 'LVL 2' : 'LVL 1';
     ctx.fillStyle = palette.warmLantern;
     ctx.font = '700 10.5px Consolas, monospace';
     ctx.fillText(
@@ -2442,6 +2475,23 @@ export class ShelterScene extends BaseScene {
       ctx.fillRect(x + 10, y + 40, width - 20, 5);
       ctx.fillStyle = warmPct <= 25 ? palette.danger : warmPct >= 60 ? palette.warmLantern : palette.accentCyan;
       ctx.fillRect(x + 10, y + 40, Math.max(2, ((width - 20) * warmPct) / 100), 5);
+      objStartY += extraH;
+    } else if (isSandstorm && this.survival) {
+      const heat = Math.round(this.survival.heatC);
+      const waterCount = this.inventory?.getCount('water') ?? 0;
+      const thirstPct = Math.round(this.survival.thirst);
+      ctx.fillStyle = heat >= 48 ? palette.danger : palette.warmLantern;
+      ctx.font = '700 10px Consolas, monospace';
+      ctx.fillText(
+        `HEAT ${heat}°C • WATER ${waterCount} (${thirstPct}%)`,
+        x + 10,
+        y + 34,
+        width - 18
+      );
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.fillRect(x + 10, y + 40, width - 20, 5);
+      ctx.fillStyle = status.shelter.complete ? palette.success : palette.warmLantern;
+      ctx.fillRect(x + 10, y + 40, Math.max(2, ((width - 20) * Math.min(100, thirstPct)) / 100), 5);
       objStartY += extraH;
     }
 
@@ -2775,12 +2825,14 @@ export class ShelterScene extends BaseScene {
           this.construction?.placedPieces ?? [],
           this.storm?.phase ?? 'ended',
           this.stormPhysics,
-          this.survival
+          this.survival,
+          this.inventory
         )
       : null;
     const isFlooded = this.levelId === 'flooded_forest';
     const isBlizzard = this.levelId === 'mountain_blizzard';
-    const lvlShort = isBlizzard ? 'LEVEL 3' : isFlooded ? 'LEVEL 2' : 'LEVEL 1';
+    const isSandstorm = this.levelId === 'desert_sandstorm';
+    const lvlShort = isSandstorm ? 'LEVEL 4' : isBlizzard ? 'LEVEL 3' : isFlooded ? 'LEVEL 2' : 'LEVEL 1';
     const panelW = Math.min(480, w - 28);
     const panelH = levelStatus ? 410 : 330;
     const px = w / 2 - panelW / 2;
@@ -2825,7 +2877,9 @@ export class ShelterScene extends BaseScene {
         ? `   |   Peak Flood: ${(0.12 + this.stormPhysics.peakFloodLevel * 1.28).toFixed(2)}m`
         : isBlizzard && this.survival
           ? `   |   Warmth: ${Math.round(this.survival.warmth)}%`
-          : '';
+          : isSandstorm && this.inventory
+            ? `   |   Water Safe: ${this.inventory.getCount('water')}`
+            : '';
     ctx.fillStyle = palette.textMuted;
     ctx.font = '500 13px Consolas, monospace';
     ctx.fillText(

@@ -4,7 +4,13 @@ import { WeatherParticle } from '../entities/WeatherParticle.js';
 import { SettingsModal } from '../ui/SettingsModal.js';
 
 const DIFFICULTY_ORDER = ['easy', 'normal', 'hard'];
-const LEVEL_ORDER = ['wilderness', 'abandoned_campsite', 'flooded_forest', 'mountain_blizzard'];
+const LEVEL_ORDER = [
+  'wilderness',
+  'abandoned_campsite',
+  'flooded_forest',
+  'mountain_blizzard',
+  'desert_sandstorm',
+];
 
 /**
  * Polished Main Menu screen for Storm Shelter featuring Easy/Normal/Hard
@@ -287,14 +293,16 @@ export class TitleScene extends BaseScene {
     ctx.font = '400 16px "Segoe UI", system-ui, sans-serif';
     ctx.fillText('Gather. Craft. Build. Survive the tempest.', w / 2, 178, w - 36);
 
-    // Mode / Level selector pills
+    // Mode / Level selector pills (1 row on desktop, 2 tidy rows on narrow portrait)
     const levels = context.config.levels ?? {};
-    const lvlGap = w < 520 ? 8 : 14;
-    const lvlW = Math.min(144, Math.floor((w - 32 - lvlGap * (LEVEL_ORDER.length - 1)) / LEVEL_ORDER.length));
-    const lvlH = 38;
-    const lvlTotalW = LEVEL_ORDER.length * lvlW + (LEVEL_ORDER.length - 1) * lvlGap;
-    const lvlStartX = w / 2 - lvlTotalW / 2;
-    const lvlY = 214;
+    const narrow = w < 680;
+    const lvlGap = narrow ? 8 : 12;
+    const cols = narrow ? 3 : LEVEL_ORDER.length;
+    const lvlW = narrow
+      ? Math.min(126, Math.floor((w - 28 - lvlGap * (cols - 1)) / cols))
+      : Math.min(138, Math.floor((w - 32 - lvlGap * (cols - 1)) / cols));
+    const lvlH = narrow ? 32 : 38;
+    const lvlY = narrow ? 204 : 214;
 
     ctx.fillStyle = palette.textMuted;
     ctx.font = '600 11px Consolas, monospace';
@@ -304,15 +312,21 @@ export class TitleScene extends BaseScene {
     LEVEL_ORDER.forEach((id, idx) => {
       const lcfg = levels[id];
       if (!lcfg) return;
-      const lx = lvlStartX + idx * (lvlW + lvlGap);
+      const row = narrow ? Math.floor(idx / cols) : 0;
+      const col = narrow ? idx % cols : idx;
+      const rowCount = narrow ? (row === 0 ? cols : LEVEL_ORDER.length - cols) : cols;
+      const rowTotalW = rowCount * lvlW + (rowCount - 1) * lvlGap;
+      const rowStartX = w / 2 - rowTotalW / 2;
+      const lx = rowStartX + col * (lvlW + lvlGap);
+      const ly = lvlY + row * (lvlH + 6);
       const selected = this.selectedLevel === id;
       const hovered =
         pointer.inside &&
         pointer.x >= lx &&
         pointer.x <= lx + lvlW &&
-        pointer.y >= lvlY &&
-        pointer.y <= lvlY + lvlH;
-      this.levelRects.push({ id, x: lx, y: lvlY, w: lvlW, h: lvlH });
+        pointer.y >= ly &&
+        pointer.y <= ly + lvlH;
+      this.levelRects.push({ id, x: lx, y: ly, w: lvlW, h: lvlH });
 
       const accent =
         id === 'abandoned_campsite'
@@ -321,7 +335,9 @@ export class TitleScene extends BaseScene {
             ? '#52d1c6'
             : id === 'mountain_blizzard'
               ? '#b4e0ff'
-              : palette.accentCyan;
+              : id === 'desert_sandstorm'
+                ? '#e6b15c'
+                : palette.accentCyan;
       ctx.fillStyle = selected
         ? 'rgba(28, 48, 74, 0.96)'
         : hovered
@@ -330,13 +346,13 @@ export class TitleScene extends BaseScene {
       ctx.strokeStyle = selected ? accent : hovered ? palette.accentCyan : 'rgba(142, 165, 192, 0.32)';
       ctx.lineWidth = selected ? 2.2 : 1.2;
       ctx.beginPath();
-      ctx.roundRect(lx, lvlY, lvlW, lvlH, 8);
+      ctx.roundRect(lx, ly, lvlW, lvlH, 8);
       ctx.fill();
       ctx.stroke();
 
       ctx.fillStyle = selected ? accent : palette.textPrimary;
-      ctx.font = '700 12.5px Consolas, monospace';
-      ctx.fillText(lcfg.label, lx + lvlW / 2, lvlY + 24, lvlW - 12);
+      ctx.font = narrow ? '700 11px Consolas, monospace' : '700 12px Consolas, monospace';
+      ctx.fillText(lcfg.label, lx + lvlW / 2, ly + (narrow ? 20 : 24), lvlW - 10);
     });
 
     // Difficulty selector cards (Easy / Normal / Hard)
@@ -346,7 +362,7 @@ export class TitleScene extends BaseScene {
     const pillH = 40;
     const totalW = DIFFICULTY_ORDER.length * pillW + (DIFFICULTY_ORDER.length - 1) * gap;
     const startX = w / 2 - totalW / 2;
-    const pillY = 288;
+    const pillY = narrow ? 302 : 288;
 
     ctx.fillStyle = palette.textMuted;
     ctx.font = '600 11px Consolas, monospace';
@@ -415,7 +431,9 @@ export class TitleScene extends BaseScene {
             ? 'LVL 2 '
             : this._savedRun.levelId === 'mountain_blizzard'
               ? 'LVL 3 '
-              : '';
+              : this._savedRun.levelId === 'desert_sandstorm'
+                ? 'LVL 4 '
+                : '';
       ctx.fillText(`CONTINUE (${lvlLbl}${diffLbl})`, w / 2, cBtn.y + 29);
       nextCtaY += 54;
     } else {

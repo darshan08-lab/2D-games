@@ -21,7 +21,9 @@ export class LevelSystem {
       leaves: req.leaves ?? 6,
       supplies: req.supplies ?? 3,
       totalSupplies: req.totalSupplies ?? 4,
+      ruinCaches: req.ruinCaches ?? 3,
       warmGear: req.warmGear ?? 2,
+      waterProtectedMin: req.waterProtectedMin ?? 2,
       foundations: req.foundations ?? 2,
       shelterBarriers: req.shelterBarriers ?? 2,
       shelterRoofs: req.shelterRoofs ?? 1,
@@ -109,7 +111,7 @@ export class LevelSystem {
         ? foundations >= this.targets.foundations &&
           barriers >= this.targets.shelterBarriers &&
           roofs >= this.targets.shelterRoofs
-        : this.id === 'mountain_blizzard'
+        : this.id === 'mountain_blizzard' || this.id === 'desert_sandstorm'
           ? foundations >= this.targets.foundations &&
             barriers >= this.targets.shelterBarriers &&
             roofs >= this.targets.shelterRoofs &&
@@ -132,7 +134,7 @@ export class LevelSystem {
    * @param {import('./StormPhysicsSystem.js').StormPhysicsSystem | null} [stormPhysics]
    * @param {import('./SurvivalSystem.js').SurvivalSystem | null} [survival]
    */
-  getStatus(placedPieces = [], stormPhase = 'preparation', stormPhysics = null, survival = null) {
+  getStatus(placedPieces = [], stormPhase = 'preparation', stormPhysics = null, survival = null, inventory = null) {
     const shelter = this.evaluateShelter(placedPieces);
     const stormDone = this.stormSurvived || stormPhase === 'ended';
     if (stormDone) {
@@ -141,7 +143,45 @@ export class LevelSystem {
 
     let objectives;
 
-    if (this.id === 'mountain_blizzard') {
+    if (this.id === 'desert_sandstorm') {
+      const matDone =
+        this.collectedTotals.wood >= this.targets.wood &&
+        this.collectedTotals.stone >= this.targets.stone;
+      const ruinsCount = this.lootedSupplyIds.length;
+      const ruinsDone = ruinsCount >= this.targets.ruinCaches;
+      const waterCount = inventory?.getCount('water') ?? 0;
+      const waterSafe = shelter.complete && waterCount >= this.targets.waterProtectedMin;
+      const sandSurvDone = stormDone && waterSafe && (survival?.isAlive ?? true);
+
+      objectives = [
+        {
+          key: 'desert_gather',
+          label: 'Collect Limited Wood & Stone',
+          progress: `Wood ${Math.min(this.collectedTotals.wood, this.targets.wood)}/${this.targets.wood}  Stone ${Math.min(this.collectedTotals.stone, this.targets.stone)}/${this.targets.stone}`,
+          done: matDone,
+        },
+        {
+          key: 'desert_ruins',
+          label: 'Search Abandoned Ruins',
+          progress: `${Math.min(ruinsCount, this.targets.ruinCaches)}/${this.targets.ruinCaches} Ruin Caches`,
+          done: ruinsDone,
+        },
+        {
+          key: 'sand_shelter',
+          label: 'Build Sand-Resistant Shelter',
+          progress: `Fnd ${Math.min(shelter.foundations, this.targets.foundations)}/${this.targets.foundations}  W ${Math.min(shelter.barriers, this.targets.shelterBarriers)}/${this.targets.shelterBarriers}  R ${Math.min(shelter.roofs, this.targets.shelterRoofs)}/${this.targets.shelterRoofs}  Sup ${Math.min(shelter.supports, this.targets.shelterSupports)}/${this.targets.shelterSupports}`,
+          done: shelter.complete,
+        },
+        {
+          key: 'water_survive',
+          label: 'Protect Water & Survive',
+          progress: sandSurvDone
+            ? `Survived (${waterCount} Water Safe)`
+            : `Water ${waterCount}/${this.targets.waterProtectedMin} • ${shelter.complete ? 'Protected' : 'Exposed'}`,
+          done: sandSurvDone,
+        },
+      ];
+    } else if (this.id === 'mountain_blizzard') {
       const matDone =
         this.collectedTotals.wood >= this.targets.wood &&
         this.collectedTotals.stone >= this.targets.stone;

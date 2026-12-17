@@ -4,7 +4,7 @@ A 2D top-down HTML5 Canvas survival and shelter-construction game built with mod
 
 ## Core Features
 
-- **Wilderness World & Campaign Levels**: Play Open Wilderness survival (`WildernessWorld`), **LVL 1: CAMPSITE** (`CampsiteWorld`) surrounded by forest/rocks with abandoned supply caches, **LVL 2: FLOODED** (`FloodedForestWorld`) with rising floodwaters, floating driftwood collection, and elevated sealed shelters, or **LVL 3: BLIZZARD** (`BlizzardWorld`) on a snowy mountain with wind-chill, warm gear, campfires, and insulated shelters. Switch levels from the main menu (`[Tab]` or click).
+- **Wilderness World & Campaign Levels**: Play Open Wilderness survival (`WildernessWorld`), **LVL 1: CAMPSITE** (`CampsiteWorld`) surrounded by forest/rocks with abandoned supply caches, **LVL 2: FLOODED** (`FloodedForestWorld`) with rising floodwaters, floating driftwood collection, and elevated sealed shelters, **LVL 3: BLIZZARD** (`BlizzardWorld`) on a snowy mountain with wind-chill, warm gear, campfires, and insulated shelters, or **LVL 4: SANDSTORM** (`DesertWorld`) with extreme desert heat, ruin scavenging, water conservation, and sand-resistant shelters. Switch levels from the main menu (`[Tab]` or click).
 - **Resource Gathering**: Gather **Wood**, **Stone**, **Leaves**, **Berries**, **Plant Fiber**, and **Water** with animated harvesting and tool-tier requirements.
 - **Crafting & Tool Progression**: Craft a **Wooden Axe**, **Stone Hammer**, **Rope**, **Wooden Planks**, **Campfire**, **Rainwater Collector**, and **Repair Toolkit**. Tools unlock faster harvesting, bonus yields, and structural repair.
 - **Grid Shelter Construction & Structural Durability**: Snap foundations, walls, doors, roofs, and reinforcement supports onto the world grid. Each component tracks health, storm resistance, and support rules—weak or unsupported roofs/walls fail under storm pressure while reinforced shelters keep you safe.
@@ -72,7 +72,7 @@ node --test tests/systems.test.js
 - `src/config/gameConfig.js` — Difficulty presets, resource definitions, recipes, building pieces, weather & palette config
 - `src/core/` — `Game.js`, `GameLoop.js`, `CanvasScaler.js`
 - `src/scenes/` — `BaseScene.js`, `TitleScene.js`, `ShelterScene.js`
-- `src/world/` — `WildernessWorld.js`, `CampsiteWorld.js`, `FloodedForestWorld.js`, `BlizzardWorld.js`
+- `src/world/` — `WildernessWorld.js`, `CampsiteWorld.js`, `FloodedForestWorld.js`, `BlizzardWorld.js`, `DesertWorld.js`
 - `src/entities/` — `Entity.js`, `Survivor.js`, `WorldProp.js`, `ShelterPiece.js`, `CraftedStructure.js`, `WeatherParticle.js`
 - `src/systems/` — `AudioSystem.js`, `AssetManager.js`, `Camera2D.js`, `CollisionSystem.js`, `ConstructionSystem.js`, `CraftingSystem.js`, `EntityManager.js`, `EventBus.js`, `GatheringSystem.js`, `InputManager.js`, `InventorySystem.js`, `LevelSystem.js`, `SaveSystem.js`, `SceneManager.js`, `SettingsSystem.js`, `StormPhysicsSystem.js`, `StormSystem.js`, `StructuralSystem.js`, `SurvivalSystem.js`, `VirtualJoystick.js`, `WeatherSystem.js`
 - `src/ui/` — `SettingsModal.js`

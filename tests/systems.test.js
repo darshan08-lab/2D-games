@@ -17,6 +17,7 @@ import { WildernessWorld } from '../src/world/WildernessWorld.js';
 import { CampsiteWorld } from '../src/world/CampsiteWorld.js';
 import { FloodedForestWorld } from '../src/world/FloodedForestWorld.js';
 import { BlizzardWorld } from '../src/world/BlizzardWorld.js';
+import { DesertWorld } from '../src/world/DesertWorld.js';
 import { InventorySystem } from '../src/systems/InventorySystem.js';
 import { LevelSystem } from '../src/systems/LevelSystem.js';
 import { GatheringSystem } from '../src/systems/GatheringSystem.js';
@@ -2437,7 +2438,7 @@ test('Phase 16: CampsiteWorld & Level 1 The Abandoned Campsite full playable pro
   assert.equal(game.scenes.currentName, 'title');
 
   const title = game.scenes.currentScene;
-  assert.equal(title.levelRects.length, 4);
+  assert.equal(title.levelRects.length, 5);
   // Click LVL 1: CAMPSITE pill & ENTER SHELTER
   const lvl1Btn = title.levelRects[1];
   listeners.pointerdown?.({
@@ -2946,6 +2947,189 @@ test('Phase 18: BlizzardWorld, wind-chill & temperature, warm gear, fire warmth,
   assert.equal(lvl3Status.completedCount, 4);
   assert.equal(lvl3Status.allComplete, true);
   assert.equal(Boolean(hearth), true);
+
+  game.destroy();
+});
+
+test('Phase 19: DesertWorld, sandstorm visibility, heat/water protection, abandoned ruins, and Level 4 completion', () => {
+  // 1. Standalone DesertWorld check
+  const world = new DesertWorld({ width: 2400, height: 1700 });
+  const em = new EntityManager();
+  const built = world.populate(em);
+  assert.equal(built.shelterBounds, null);
+  assert.equal(built.supplyCaches.length, 4);
+  assert.ok(em.queryByTag('building').length >= 10);
+  assert.ok(em.queryByTag('rock').length >= 25);
+  assert.ok(em.queryByTag('tree').length >= 15);
+  assert.equal(world.getZoneAt(1196, 880), 'Shelter Anchor Site');
+  assert.equal(world.getZoneAt(780, 520), 'Abandoned Outpost');
+
+  // 2. Full TitleScene -> LVL 4: SANDSTORM -> Ruins Search -> Sand-Resistant Shelter -> Protect Water -> Completion
+  const ctx = createMockCanvasContext();
+  const listeners = {};
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    removeEventListener: () => {},
+    setPointerCapture: () => {},
+    releasePointerCapture: () => {},
+    focus: () => {},
+  };
+
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.start();
+  nowMs += 16;
+  game.loop.step(nowMs);
+  assert.equal(game.scenes.currentName, 'title');
+
+  const title = game.scenes.currentScene;
+  const lvl4Btn = title.levelRects[4];
+  assert.equal(lvl4Btn.id, 'desert_sandstorm');
+  listeners.pointerdown?.({
+    clientX: lvl4Btn.x + 10,
+    clientY: lvl4Btn.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  assert.equal(title.selectedLevel, 'desert_sandstorm');
+
+  listeners.pointerdown?.({
+    clientX: title.buttonRect.x + 10,
+    clientY: title.buttonRect.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'shelter');
+
+  const scene = game.scenes.currentScene;
+  assert.equal(scene.levelId, 'desert_sandstorm');
+  assert.equal(scene.weather.sandMode, true);
+  assert.equal(scene.survival.heatMode, true);
+  assert.ok(scene.survival.heatC >= 40);
+
+  // Search 3 abandoned structure supply caches (including Sealed Water Cask) via KeyE
+  for (let i = 0; i < 3; i += 1) {
+    const cache = scene.supplyCaches[i];
+    scene.player.x = cache.x - 24;
+    scene.player.y = cache.y;
+    nowMs += 16;
+    game.loop.step(nowMs);
+    game.input.pressKey('KeyE');
+    nowMs += 16;
+    game.loop.step(nowMs);
+    game.input.releaseKey('KeyE');
+    assert.equal(cache.looted, true);
+  }
+  assert.ok(scene.inventory.getCount('water') >= 4);
+
+  // Verify extreme heat & water evaporation hazard when unsheltered in strong hot storm wind
+  scene.weather.setCondition('strong_winds', true);
+  const waterBeforeExposure = scene.inventory.getCount('water');
+  scene.survival._evaporateTimer = 0.05;
+  nowMs += 50;
+  game.loop.step(nowMs);
+  assert.equal(scene.inventory.getCount('water'), waterBeforeExposure - 1);
+
+  // Gather dry wood & stone + build sand-resistant shelter (1 foundation + 3 walls + 1 roof + 1 support)
+  scene.inventory.addResource('wood', 16);
+  scene.inventory.addResource('stone', 6);
+  scene.inventory.addResource('leaves', 4);
+  scene.inventory.addResource('fiber', 4);
+
+  const craftCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+  };
+  scene.crafting.craft('rope', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+
+  const cellA = scene.construction.snapToGrid(1140, 880);
+  const buildCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+    structural: scene.structural,
+    worldBounds: scene.worldBounds,
+  };
+  scene.player.x = 1196;
+  scene.player.y = 785;
+  assert.equal(scene.construction.placePiece('wooden_foundation', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellA.gridX, cellA.gridY, 90, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellA.gridX, cellA.gridY, 270, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('roof_panel', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('reinforcement_support', cellA.gridX, cellA.gridY, 180, buildCtx).ok, true);
+
+  // Move inside sand-resistant shelter -> water protected even during sandstorm
+  const roof = scene.construction.placedPieces.find((p) => p.pieceId === 'roof_panel');
+  scene.player.x = roof.x;
+  scene.player.y = roof.y;
+  const protectedWaterBefore = scene.inventory.getCount('water');
+  scene.storm.remainingSeconds = 0.1;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'active');
+  assert.equal(scene.inventory.getCount('water'), protectedWaterBefore);
+
+  // Finish sandstorm -> Level 4 Complete!
+  scene.storm.stormRemainingSeconds = 0.1;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'ended');
+
+  const lvl4Status = scene.levelSystem.getStatus(
+    scene.construction.placedPieces,
+    scene.storm.phase,
+    scene.stormPhysics,
+    scene.survival,
+    scene.inventory
+  );
+  assert.equal(lvl4Status.completedCount, 4);
+  assert.equal(lvl4Status.allComplete, true);
 
   game.destroy();
 });
