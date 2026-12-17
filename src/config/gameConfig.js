@@ -1,9 +1,20 @@
 /**
  * Central configuration constants for Storm Shelter.
  */
+export const CAMPAIGN_LEVEL_ORDER = Object.freeze([
+  'abandoned_campsite',
+  'flooded_forest',
+  'mountain_blizzard',
+  'desert_sandstorm',
+  'coastal_hurricane',
+  'lightning_valley',
+  'frozen_wilderness',
+  'supercell_vortex',
+]);
+
 export const GAME_CONFIG = Object.freeze({
   title: 'Storm Shelter',
-  phaseLabel: 'PHASE 22 — LEVEL 7: THE FROZEN WILDERNESS',
+  phaseLabel: 'PHASE 23 — 8-LEVEL SURVIVAL CAMPAIGN & SUPERCELL FINALE',
   logicalWidth: 1280,
   logicalHeight: 720,
   maxDpr: 2,
@@ -154,7 +165,29 @@ export const GAME_CONFIG = Object.freeze({
       },
       summary: 'Level 7: Search abandoned cabins, gather firewood, build insulated shelter & repair storm damage!',
     },
+    supercell_vortex: {
+      id: 'supercell_vortex',
+      label: 'LVL 8: SUPERCELL',
+      title: 'Level 8: The Supercell Vortex',
+      worldBounds: { width: 2800, height: 1900 },
+      preparationDuration: 115,
+      stormDuration: 75,
+      objectives: {
+        ruinCaches: 3,
+        totalRuinCaches: 4,
+        wood: 12,
+        stone: 8,
+        leaves: 6,
+        foundations: 2,
+        shelterBarriers: 4,
+        shelterRoofs: 2,
+        shelterSupports: 2,
+        repairsNeeded: 2,
+      },
+      summary: 'Level 8 Finale: Salvage relay ruins, build a dual-roof storm bunker & survive the supercell!',
+    },
   },
+  campaignOrder: CAMPAIGN_LEVEL_ORDER,
   defaultDifficulty: 'hard',
   difficulties: {
     easy: {

@@ -21,6 +21,7 @@ import { DesertWorld } from '../src/world/DesertWorld.js';
 import { CoastalWorld } from '../src/world/CoastalWorld.js';
 import { LightningValleyWorld } from '../src/world/LightningValleyWorld.js';
 import { FrozenWildernessWorld } from '../src/world/FrozenWildernessWorld.js';
+import { SupercellWorld } from '../src/world/SupercellWorld.js';
 import { InventorySystem } from '../src/systems/InventorySystem.js';
 import { LevelSystem } from '../src/systems/LevelSystem.js';
 import { GatheringSystem } from '../src/systems/GatheringSystem.js';
@@ -2441,7 +2442,7 @@ test('Phase 16: CampsiteWorld & Level 1 The Abandoned Campsite full playable pro
   assert.equal(game.scenes.currentName, 'title');
 
   const title = game.scenes.currentScene;
-  assert.equal(title.levelRects.length, 8);
+  assert.equal(title.levelRects.length, 9);
   // Click LVL 1: CAMPSITE pill & ENTER SHELTER
   const lvl1Btn = title.levelRects[1];
   listeners.pointerdown?.({
@@ -3709,6 +3710,373 @@ test('Phase 22: FrozenWildernessWorld, cabin scavenging, freezing mechanics, mid
   );
   assert.equal(lvl7Status.completedCount, 4);
   assert.equal(lvl7Status.allComplete, true);
+
+  game.destroy();
+});
+
+test('Phase 23: SupercellWorld finale, outpost salvage, dual-roof bunker, mid-storm repairs, and Level 8 completion', () => {
+  // 1. Standalone SupercellWorld check (retention basins, 4 outposts, lightning corridors, hearth, scarce resources)
+  const world = new SupercellWorld({ width: 2800, height: 1900 });
+  const em = new EntityManager();
+  const built = world.populate(em);
+  assert.equal(world.width, 2800);
+  assert.equal(world.height, 1900);
+  assert.equal(built.ponds.length, 2);
+  assert.equal(built.supplyCaches.length, 4);
+  assert.equal(built.strikeZones.length, 4);
+  assert.ok(built.hearth);
+  assert.equal(built.shelterBounds, null);
+  assert.ok(em.queryByTag('tree').length >= 30);
+  assert.ok(em.queryByTag('rock').length >= 18);
+  assert.equal(world.getZoneAt(1300, 1000), 'Vortex Command Clearing');
+  assert.equal(world.getZoneAt(1390, 405), 'North Relay Ruins');
+
+  // 2. Full TitleScene -> LVL 8: SUPERCELL -> Outpost Salvage -> Dual-Roof Bunker -> Blizzard/Hurricane/Lightning -> Victory
+  const ctx = createMockCanvasContext();
+  const listeners = {};
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    removeEventListener: () => {},
+    setPointerCapture: () => {},
+    releasePointerCapture: () => {},
+    focus: () => {},
+  };
+
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.start();
+  nowMs += 16;
+  game.loop.step(nowMs);
+  assert.equal(game.scenes.currentName, 'title');
+
+  const title = game.scenes.currentScene;
+  const lvl8Btn = title.levelRects[8];
+  assert.equal(lvl8Btn.id, 'supercell_vortex');
+  listeners.pointerdown?.({
+    clientX: lvl8Btn.x + 10,
+    clientY: lvl8Btn.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  assert.equal(title.selectedLevel, 'supercell_vortex');
+
+  listeners.pointerdown?.({
+    clientX: title.buttonRect.x + 10,
+    clientY: title.buttonRect.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'shelter');
+
+  const scene = game.scenes.currentScene;
+  assert.equal(scene.levelId, 'supercell_vortex');
+  assert.equal(scene.weather.hurricaneMode, true);
+  assert.equal(scene.stormPhysics.hurricaneMode, true);
+  assert.equal(scene.stormPhysics.lightningMode, true);
+
+  // Salvage 3 outposts
+  for (let i = 0; i < 3; i += 1) {
+    const cache = scene.supplyCaches[i];
+    scene.player.x = cache.x - 24;
+    scene.player.y = cache.y;
+    nowMs += 16;
+    game.loop.step(nowMs);
+    game.input.pressKey('KeyE');
+    nowMs += 16;
+    game.loop.step(nowMs);
+    game.input.releaseKey('KeyE');
+    assert.equal(cache.looted, true);
+  }
+  assert.equal(scene.levelSystem.lootedSupplyIds.length, 3);
+
+  // Gather & build dual-roof bunker (2 fnd + 4 walls + 2 roofs + 2 supports)
+  scene.inventory.addResource('wood', 30);
+  scene.inventory.addResource('stone', 12);
+  scene.inventory.addResource('leaves', 8);
+  scene.inventory.addResource('fiber', 10);
+
+  const craftCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+  };
+  scene.crafting.craft('rope', craftCtx);
+  scene.crafting.craft('rope', craftCtx);
+  for (let i = 0; i < 8; i += 1) {
+    scene.crafting.craft('wooden_planks', craftCtx);
+  }
+
+  const cellA = scene.construction.snapToGrid(1340, 1020);
+  const cellB = { gridX: cellA.gridX + 1, gridY: cellA.gridY };
+  const buildCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+    structural: scene.structural,
+    worldBounds: scene.worldBounds,
+  };
+  scene.player.x = 1400;
+  scene.player.y = 920;
+  assert.equal(scene.construction.placePiece('wooden_foundation', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_foundation', cellB.gridX, cellB.gridY, 0, buildCtx).ok, true);
+  const w1 = scene.construction.placePiece('wooden_wall', cellA.gridX, cellA.gridY, 0, buildCtx);
+  const w2 = scene.construction.placePiece('wooden_wall', cellA.gridX, cellA.gridY, 270, buildCtx);
+  assert.equal(w1.ok, true);
+  assert.equal(w2.ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellB.gridX, cellB.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellB.gridX, cellB.gridY, 90, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('roof_panel', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('roof_panel', cellB.gridX, cellB.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('reinforcement_support', cellA.gridX, cellA.gridY, 180, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('reinforcement_support', cellB.gridX, cellB.gridY, 180, buildCtx).ok, true);
+
+  // Trigger Supercell storm, perform 2 mid-storm repairs, and finish storm
+  scene.storm.remainingSeconds = 0.1;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'active');
+
+  scene.inventory.addResource('wood', 8);
+  w1.piece.hp = Math.round(w1.piece.maxHp * 0.5);
+  w2.piece.hp = Math.round(w2.piece.maxHp * 0.5);
+  scene.player.x = w1.piece.x;
+  scene.player.y = w1.piece.y;
+  assert.equal(scene._attemptRepairNearest()?.ok, true);
+  scene.player.x = w2.piece.x;
+  scene.player.y = w2.piece.y;
+  assert.equal(scene._attemptRepairNearest()?.ok, true);
+  assert.equal(scene.levelSystem.repairsCount, 2);
+
+  const roof = scene.construction.placedPieces.find((p) => p.pieceId === 'roof_panel');
+  scene.player.x = roof.x;
+  scene.player.y = roof.y;
+  scene.storm.stormRemainingSeconds = 0.1;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'ended');
+
+  const lvl8Status = scene.levelSystem.getStatus(
+    scene.construction.placedPieces,
+    scene.storm.phase,
+    scene.stormPhysics,
+    scene.survival,
+    scene.inventory
+  );
+  assert.equal(lvl8Status.completedCount, 4);
+  assert.equal(lvl8Status.allComplete, true);
+
+  game.destroy();
+});
+
+test('Phase 23 Campaign Progression: sequential unlocking across Levels 1–8, lock rejection, Victory Next-Level, & persistence', () => {
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+
+  // Verify SaveSystem initial state & sequential unlocks 1 -> 8
+  const save = new SaveSystem(null, mockStorage);
+  assert.equal(save.isLevelUnlocked('wilderness'), true);
+  assert.equal(save.isLevelUnlocked('abandoned_campsite'), true);
+  assert.equal(save.isLevelUnlocked('flooded_forest'), false);
+  assert.equal(save.isLevelUnlocked('supercell_vortex'), false);
+
+  const sequence = [
+    'abandoned_campsite',
+    'flooded_forest',
+    'mountain_blizzard',
+    'desert_sandstorm',
+    'coastal_hurricane',
+    'lightning_valley',
+    'frozen_wilderness',
+    'supercell_vortex',
+  ];
+  for (let i = 0; i < sequence.length; i += 1) {
+    const id = sequence[i];
+    assert.equal(save.isLevelUnlocked(id), true);
+    const res = save.completeLevel(id, { health: 90, completedCount: 4, totalCount: 4 });
+    assert.equal(save.isLevelCompleted(id), true);
+    if (i < sequence.length - 1) {
+      assert.equal(res.newlyUnlocked, sequence[i + 1]);
+      assert.equal(save.isLevelUnlocked(sequence[i + 1]), true);
+    } else {
+      assert.equal(res.newlyUnlocked, null);
+    }
+  }
+  // Persistence across a fresh SaveSystem instance reading same storage
+  const saveReloaded = new SaveSystem(null, mockStorage);
+  assert.equal(saveReloaded.getProgression().completedLevels.length, 8);
+  assert.equal(saveReloaded.isLevelUnlocked('supercell_vortex'), true);
+
+  // Reset to fresh campaign state and verify TitleScene enforces locks & Victory unlocks Next Level
+  save.resetProgression();
+  assert.equal(save.isLevelUnlocked('flooded_forest'), false);
+
+  const ctx = createMockCanvasContext();
+  const listeners = {};
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    removeEventListener: () => {},
+    setPointerCapture: () => {},
+    releasePointerCapture: () => {},
+    focus: () => {},
+  };
+
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+  game.saveSystem = save;
+  game.context.saveSystem = save;
+
+  game.start();
+  nowMs += 16;
+  game.loop.step(nowMs);
+
+  const title = game.scenes.currentScene;
+  const lvl2Btn = title.levelRects[2];
+  assert.equal(lvl2Btn.id, 'flooded_forest');
+  assert.equal(lvl2Btn.unlocked, false);
+
+  // Clicking locked Level 2 pill must refuse switch and display lock notice
+  listeners.pointerdown?.({
+    clientX: lvl2Btn.x + 10,
+    clientY: lvl2Btn.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  assert.equal(title.selectedLevel, 'wilderness');
+  assert.ok(title.lockNotice.includes('LOCKED'));
+
+  // Select unlocked Level 1, clear storm, verify Level 2 unlocks & Victory NEXT button launches Level 2
+  const lvl1Btn = title.levelRects[1];
+  assert.equal(lvl1Btn.unlocked, true);
+  listeners.pointerdown?.({
+    clientX: lvl1Btn.x + 10,
+    clientY: lvl1Btn.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  assert.equal(title.selectedLevel, 'abandoned_campsite');
+
+  listeners.pointerdown?.({
+    clientX: title.buttonRect.x + 10,
+    clientY: title.buttonRect.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'shelter');
+  const lvl1Scene = game.scenes.currentScene;
+
+  lvl1Scene.storm.remainingSeconds = 0.1;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  lvl1Scene.storm.stormRemainingSeconds = 0.1;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(lvl1Scene.storm.phase, 'ended');
+  assert.equal(save.isLevelCompleted('abandoned_campsite'), true);
+  assert.equal(save.isLevelUnlocked('flooded_forest'), true);
+  assert.ok(lvl1Scene._endHitboxes.nextLevel, 'Victory overlay should expose NEXT LEVEL hitbox');
+
+  // Click NEXT LEVEL on Victory overlay -> launches Level 2 directly!
+  listeners.pointerdown?.({
+    clientX: lvl1Scene._endHitboxes.nextLevel.x + 10,
+    clientY: lvl1Scene._endHitboxes.nextLevel.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'shelter');
+  assert.equal(game.scenes.currentScene.levelId, 'flooded_forest');
+
+  // Settings unlockAllLevels override works cleanly
+  game.settings.set('unlockAllLevels', true);
+  assert.equal(save.isLevelUnlocked('supercell_vortex', game.settings.get('unlockAllLevels')), true);
 
   game.destroy();
 });

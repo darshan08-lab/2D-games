@@ -13,6 +13,7 @@ const LEVEL_ORDER = [
   'coastal_hurricane',
   'lightning_valley',
   'frozen_wilderness',
+  'supercell_vortex',
 ];
 
 /**
@@ -39,18 +40,30 @@ export class TitleScene extends BaseScene {
     this.diffRects = [];
     this.levelRects = [];
     this._savedRun = null;
+    this.lockNotice = '';
+    this.lockNoticeTimer = 0;
+  }
+
+  _isLevelUnlocked(levelId, context) {
+    const unlockAll = Boolean(context?.settings?.get('unlockAllLevels'));
+    return context?.saveSystem ? context.saveSystem.isLevelUnlocked(levelId, unlockAll) : true;
   }
 
   onEnter(params, context) {
     this.time = 0;
     this.lightningAlpha = 0;
     this.nextLightningIn = 2.8;
+    this.lockNotice = '';
+    this.lockNoticeTimer = 0;
     this.settingsModal.close();
     this._savedRun = context.saveSystem?.loadRaw() ?? null;
     this.selectedDifficulty =
       params?.difficultyId ?? context.config.defaultDifficulty ?? 'hard';
-    this.selectedLevel =
+    const requestedLevel =
       params?.levelId ?? context.config.defaultLevel ?? 'wilderness';
+    this.selectedLevel = this._isLevelUnlocked(requestedLevel, context)
+      ? requestedLevel
+      : 'wilderness';
     this.entities.clear();
 
     const width = context.config.logicalWidth;
@@ -79,6 +92,11 @@ export class TitleScene extends BaseScene {
       this.lightningAlpha = Math.max(0, this.lightningAlpha - dt * 1.4);
     }
 
+    if (this.lockNoticeTimer > 0) {
+      this.lockNoticeTimer = Math.max(0, this.lockNoticeTimer - dt);
+      if (this.lockNoticeTimer === 0) this.lockNotice = '';
+    }
+
     const pointer = context.input.pointer;
 
     // Handle Settings modal interactions cleanly when open
@@ -99,8 +117,11 @@ export class TitleScene extends BaseScene {
     }
 
     if (context.input.wasKeyPressed('Tab')) {
-      const idx = LEVEL_ORDER.indexOf(this.selectedLevel);
-      this.selectedLevel = LEVEL_ORDER[(idx + 1) % LEVEL_ORDER.length];
+      const unlockedList = LEVEL_ORDER.filter((id) => this._isLevelUnlocked(id, context));
+      if (unlockedList.length > 0) {
+        const idx = unlockedList.indexOf(this.selectedLevel);
+        this.selectedLevel = unlockedList[(idx + 1) % unlockedList.length];
+      }
     }
 
     // Keyboard difficulty switching (1/2/3 or Left/Right)
@@ -163,7 +184,15 @@ export class TitleScene extends BaseScene {
           pointer.y <= lr.y + lr.h
         ) {
           context.audio?.play('ui_click');
-          this.selectedLevel = lr.id;
+          if (!this._isLevelUnlocked(lr.id, context)) {
+            const reqIdx = context.saveSystem?.getRequiredUnlockIndex(lr.id) ?? 1;
+            this.lockNotice = `LOCKED: Clear Level ${reqIdx} to unlock Level ${reqIdx + 1} (or enable Unlock All in Settings)`;
+            this.lockNoticeTimer = 3.2;
+          } else {
+            this.selectedLevel = lr.id;
+            this.lockNotice = '';
+            this.lockNoticeTimer = 0;
+          }
           return;
         }
       }
@@ -296,40 +325,53 @@ export class TitleScene extends BaseScene {
     ctx.font = '400 16px "Segoe UI", system-ui, sans-serif';
     ctx.fillText('Gather. Craft. Build. Survive the tempest.', w / 2, 178, w - 36);
 
-    // Mode / Level selector pills (1 row on wide desktop, 2 tidy rows on narrow viewports)
+    // Mode / Level selector pills (5+4 centered rows on desktop, 3x3 grid on portrait/narrow viewports)
     const levels = context.config.levels ?? {};
-    const narrow = w < 1120;
-    const lvlGap = narrow ? 6 : 10;
-    const cols = narrow ? 4 : LEVEL_ORDER.length;
+    const progression = context.saveSystem?.getProgression();
+    const completedSet = new Set(progression?.completedLevels ?? []);
+    const clearedCampaignCount = (context.config.campaignOrder ?? []).filter((id) =>
+      completedSet.has(id)
+    ).length;
+    const narrow = w < 720;
+    const lvlGap = narrow ? 6 : 8;
+    const cols = narrow ? 3 : 5;
     const lvlW = narrow
-      ? Math.min(118, Math.floor((w - 24 - lvlGap * (cols - 1)) / cols))
-      : Math.min(128, Math.floor((w - 32 - lvlGap * (cols - 1)) / cols));
-    const lvlH = narrow ? 32 : 38;
-    const lvlY = narrow ? 204 : 214;
+      ? Math.min(138, Math.floor((w - 24 - lvlGap * (cols - 1)) / cols))
+      : Math.min(168, Math.floor((w - 40 - lvlGap * (cols - 1)) / cols));
+    const lvlH = narrow ? 30 : 34;
+    const lvlY = narrow ? 200 : 204;
 
     ctx.fillStyle = palette.textMuted;
     ctx.font = '600 11px Consolas, monospace';
-    ctx.fillText('SELECT MODE / LEVEL [TAB]', w / 2, lvlY - 10);
+    ctx.fillText(
+      `SELECT MODE / LEVEL [TAB]  •  CAMPAIGN ${clearedCampaignCount}/8 CLEARED`,
+      w / 2,
+      lvlY - 10,
+      w - 24
+    );
 
     this.levelRects = [];
     LEVEL_ORDER.forEach((id, idx) => {
       const lcfg = levels[id];
       if (!lcfg) return;
-      const row = narrow ? Math.floor(idx / cols) : 0;
-      const col = narrow ? idx % cols : idx;
-      const rowCount = narrow ? (row === 0 ? cols : LEVEL_ORDER.length - cols) : cols;
+      const row = Math.floor(idx / cols);
+      const col = idx % cols;
+      const remainingInRow = LEVEL_ORDER.length - row * cols;
+      const rowCount = Math.min(cols, remainingInRow);
       const rowTotalW = rowCount * lvlW + (rowCount - 1) * lvlGap;
       const rowStartX = w / 2 - rowTotalW / 2;
       const lx = rowStartX + col * (lvlW + lvlGap);
       const ly = lvlY + row * (lvlH + 6);
-      const selected = this.selectedLevel === id;
+      const unlocked = this._isLevelUnlocked(id, context);
+      const completed = completedSet.has(id);
+      const selected = this.selectedLevel === id && unlocked;
       const hovered =
         pointer.inside &&
         pointer.x >= lx &&
         pointer.x <= lx + lvlW &&
         pointer.y >= ly &&
         pointer.y <= ly + lvlH;
-      this.levelRects.push({ id, x: lx, y: ly, w: lvlW, h: lvlH });
+      this.levelRects.push({ id, x: lx, y: ly, w: lvlW, h: lvlH, unlocked, completed });
 
       const accent =
         id === 'abandoned_campsite'
@@ -346,23 +388,46 @@ export class TitleScene extends BaseScene {
                     ? '#a3d8ff'
                     : id === 'frozen_wilderness'
                       ? '#88e0f5'
-                      : palette.accentCyan;
-      ctx.fillStyle = selected
-        ? 'rgba(28, 48, 74, 0.96)'
-        : hovered
-          ? 'rgba(20, 34, 52, 0.9)'
-          : 'rgba(12, 20, 34, 0.78)';
-      ctx.strokeStyle = selected ? accent : hovered ? palette.accentCyan : 'rgba(142, 165, 192, 0.32)';
+                      : id === 'supercell_vortex'
+                        ? '#ff7a7a'
+                        : palette.accentCyan;
+      ctx.fillStyle = !unlocked
+        ? 'rgba(10, 14, 22, 0.56)'
+        : selected
+          ? 'rgba(28, 48, 74, 0.96)'
+          : hovered
+            ? 'rgba(20, 34, 52, 0.9)'
+            : 'rgba(12, 20, 34, 0.78)';
+      ctx.strokeStyle = !unlocked
+        ? 'rgba(142, 165, 192, 0.16)'
+        : selected
+          ? accent
+          : completed
+            ? 'rgba(72, 199, 132, 0.55)'
+            : hovered
+              ? palette.accentCyan
+              : 'rgba(142, 165, 192, 0.32)';
       ctx.lineWidth = selected ? 2.2 : 1.2;
       ctx.beginPath();
       ctx.roundRect(lx, ly, lvlW, lvlH, 8);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = selected ? accent : palette.textPrimary;
-      ctx.font = narrow ? '700 11px Consolas, monospace' : '700 12px Consolas, monospace';
-      ctx.fillText(lcfg.label, lx + lvlW / 2, ly + (narrow ? 20 : 24), lvlW - 10);
+      ctx.fillStyle = !unlocked ? 'rgba(142, 165, 192, 0.48)' : selected ? accent : palette.textPrimary;
+      ctx.font = narrow ? '700 10.5px Consolas, monospace' : '700 11.5px Consolas, monospace';
+      const labelText = !unlocked
+        ? `[LOCK] ${lcfg.label}`
+        : completed
+          ? `${lcfg.label} ✓`
+          : lcfg.label;
+      ctx.fillText(labelText, lx + lvlW / 2, ly + (narrow ? 19 : 22), lvlW - 10);
     });
+
+    if (this.lockNotice) {
+      ctx.fillStyle = palette.warmLantern;
+      ctx.font = '600 11.5px Consolas, monospace';
+      ctx.fillText(this.lockNotice, w / 2, narrow ? 316 : 292, w - 24);
+    }
 
     // Difficulty selector cards (Easy / Normal / Hard)
     const diffs = context.config.difficulties;
@@ -371,7 +436,7 @@ export class TitleScene extends BaseScene {
     const pillH = 40;
     const totalW = DIFFICULTY_ORDER.length * pillW + (DIFFICULTY_ORDER.length - 1) * gap;
     const startX = w / 2 - totalW / 2;
-    const pillY = narrow ? 302 : 288;
+    const pillY = narrow ? 342 : 308;
 
     ctx.fillStyle = palette.textMuted;
     ctx.font = '600 11px Consolas, monospace';
@@ -448,7 +513,9 @@ export class TitleScene extends BaseScene {
                     ? 'LVL 6 '
                     : this._savedRun.levelId === 'frozen_wilderness'
                       ? 'LVL 7 '
-                      : '';
+                      : this._savedRun.levelId === 'supercell_vortex'
+                        ? 'LVL 8 '
+                        : '';
       ctx.fillText(`CONTINUE (${lvlLbl}${diffLbl})`, w / 2, cBtn.y + 29);
       nextCtaY += 54;
     } else {

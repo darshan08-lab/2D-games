@@ -50,9 +50,9 @@ export class SettingsModal {
     if (!this.isOpen || !settings) return;
 
     const panelW = Math.min(540, w - 32);
-    const panelH = 472;
+    const panelH = 510;
     const px = (w - panelW) / 2;
-    const py = Math.max(18, (h - panelH) / 2);
+    const py = Math.max(14, (h - panelH) / 2);
 
     const items = [
       {
@@ -102,6 +102,12 @@ export class SettingsModal {
         label: 'Show Bottom Controls Bar',
         value: settings.get('showControlsHint') ? 'ON' : 'OFF',
         accent: settings.get('showControlsHint') ? palette.success : palette.danger,
+      },
+      {
+        key: 'unlockAllLevels',
+        label: 'Unlock All Campaign Levels',
+        value: settings.get('unlockAllLevels') ? 'ON' : 'OFF',
+        accent: settings.get('unlockAllLevels') ? palette.warmLantern : palette.textMuted,
       },
     ];
 

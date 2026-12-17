@@ -9,6 +9,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   masterVolume: 0.7,
   sfxEnabled: true,
   ambienceEnabled: true,
+  unlockAllLevels: false,
 });
 
 /**

@@ -1,3 +1,4 @@
+import { CAMPAIGN_LEVEL_ORDER } from '../config/gameConfig.js';
 import { ShelterPiece } from '../entities/ShelterPiece.js';
 import {
   CampfireStructure,
@@ -5,6 +6,7 @@ import {
 } from '../entities/CraftedStructure.js';
 
 const SAVE_STORAGE_KEY = 'storm_shelter_save_v1';
+const PROGRESSION_STORAGE_KEY = 'storm_shelter_progression_v1';
 const SAVE_VERSION = 1;
 
 /**
@@ -298,5 +300,123 @@ export class SaveSystem {
     }
 
     return true;
+  }
+
+  /**
+   * Loads persisted 8-level campaign unlocking & completion state.
+   */
+  getProgression() {
+    const defaults = {
+      unlockedLevels: ['wilderness', CAMPAIGN_LEVEL_ORDER[0]],
+      completedLevels: [],
+      bestByLevel: {},
+    };
+    if (!this._storage) return defaults;
+    try {
+      const raw = this._storage.getItem(PROGRESSION_STORAGE_KEY);
+      if (!raw) return defaults;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return defaults;
+      const unlocked = new Set(['wilderness', CAMPAIGN_LEVEL_ORDER[0]]);
+      if (Array.isArray(parsed.unlockedLevels)) {
+        for (const id of parsed.unlockedLevels) unlocked.add(id);
+      }
+      const completed = Array.isArray(parsed.completedLevels)
+        ? [...new Set(parsed.completedLevels)]
+        : [];
+      return {
+        unlockedLevels: [...unlocked],
+        completedLevels: completed,
+        bestByLevel: parsed.bestByLevel && typeof parsed.bestByLevel === 'object' ? { ...parsed.bestByLevel } : {},
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  _saveProgression(progression) {
+    if (!this._storage) return false;
+    try {
+      this._storage.setItem(PROGRESSION_STORAGE_KEY, JSON.stringify(progression));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Returns true if the specified level can be started.
+   * When localStorage is absent (e.g. headless unit suites without storage), all levels are selectable;
+   * otherwise Campaign Progression unlocks levels sequentially starting from Level 1 unless unlockAll is enabled.
+   */
+  isLevelUnlocked(levelId, unlockAll = false) {
+    if (unlockAll || !this._storage) return true;
+    if (levelId === 'wilderness' || levelId === CAMPAIGN_LEVEL_ORDER[0]) return true;
+    const prog = this.getProgression();
+    return prog.unlockedLevels.includes(levelId);
+  }
+
+  isLevelCompleted(levelId) {
+    return this.getProgression().completedLevels.includes(levelId);
+  }
+
+  getNextCampaignLevel(levelId) {
+    const idx = CAMPAIGN_LEVEL_ORDER.indexOf(levelId);
+    if (idx < 0 || idx >= CAMPAIGN_LEVEL_ORDER.length - 1) return null;
+    return CAMPAIGN_LEVEL_ORDER[idx + 1];
+  }
+
+  getRequiredUnlockIndex(levelId) {
+    const idx = CAMPAIGN_LEVEL_ORDER.indexOf(levelId);
+    return idx > 0 ? idx : 0;
+  }
+
+  /**
+   * Records a campaign level clear and unlocks the next campaign level sequentially.
+   * @param {string} levelId
+   * @param {{ health?: number, completedCount?: number, totalCount?: number }} [metrics]
+   */
+  completeLevel(levelId, metrics = {}) {
+    const prog = this.getProgression();
+    if (!prog.completedLevels.includes(levelId)) {
+      prog.completedLevels.push(levelId);
+    }
+    const prevBest = prog.bestByLevel[levelId] ?? {};
+    prog.bestByLevel[levelId] = {
+      health: Math.max(prevBest.health ?? 0, Math.round(metrics.health ?? 100)),
+      completedCount: Math.max(prevBest.completedCount ?? 0, metrics.completedCount ?? 0),
+      totalCount: Math.max(prevBest.totalCount ?? 0, metrics.totalCount ?? 0),
+      clearedAt: Date.now(),
+    };
+
+    const nextId = this.getNextCampaignLevel(levelId);
+    let newlyUnlocked = null;
+    if (nextId && !prog.unlockedLevels.includes(nextId)) {
+      prog.unlockedLevels.push(nextId);
+      newlyUnlocked = nextId;
+    }
+
+    this._saveProgression(prog);
+    this.events?.emit('progression:updated', { levelId, newlyUnlocked, progression: prog });
+    return { newlyUnlocked, nextId, progression: prog };
+  }
+
+  unlockAllCampaign() {
+    const prog = this.getProgression();
+    prog.unlockedLevels = ['wilderness', ...CAMPAIGN_LEVEL_ORDER];
+    this._saveProgression(prog);
+    this.events?.emit('progression:updated', { levelId: null, newlyUnlocked: null, progression: prog });
+    return prog;
+  }
+
+  resetProgression() {
+    const fresh = {
+      unlockedLevels: ['wilderness', CAMPAIGN_LEVEL_ORDER[0]],
+      completedLevels: [],
+      bestByLevel: {},
+    };
+    this._saveProgression(fresh);
+    this.events?.emit('progression:updated', { levelId: null, newlyUnlocked: null, progression: fresh });
+    return fresh;
   }
 }

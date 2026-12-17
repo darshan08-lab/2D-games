@@ -130,7 +130,8 @@ export class LevelSystem {
             this.id === 'desert_sandstorm' ||
             this.id === 'coastal_hurricane' ||
             this.id === 'lightning_valley' ||
-            this.id === 'frozen_wilderness'
+            this.id === 'frozen_wilderness' ||
+            this.id === 'supercell_vortex'
           ? foundations >= this.targets.foundations &&
             barriers >= this.targets.shelterBarriers &&
             roofs >= this.targets.shelterRoofs &&
@@ -162,7 +163,47 @@ export class LevelSystem {
 
     let objectives;
 
-    if (this.id === 'frozen_wilderness') {
+    if (this.id === 'supercell_vortex') {
+      const salvageCount = this.lootedSupplyIds.length;
+      const salvageDone = salvageCount >= this.targets.ruinCaches;
+      const matDone =
+        this.collectedTotals.wood >= this.targets.wood &&
+        this.collectedTotals.stone >= this.targets.stone &&
+        this.collectedTotals.leaves >= this.targets.leaves;
+      const repairsDone = this.repairsCount >= this.targets.repairsNeeded;
+      const superDone =
+        stormDone &&
+        shelter.complete &&
+        repairsDone &&
+        (survival?.isAlive ?? true);
+
+      objectives = [
+        {
+          key: 'supercell_salvage',
+          label: 'Salvage Outpost Relays',
+          progress: `${Math.min(salvageCount, this.targets.ruinCaches)}/${this.targets.ruinCaches} Outposts`,
+          done: salvageDone,
+        },
+        {
+          key: 'supercell_gather',
+          label: 'Gather Timber, Slate & Leaves',
+          progress: `W ${Math.min(this.collectedTotals.wood, this.targets.wood)}/${this.targets.wood}  S ${Math.min(this.collectedTotals.stone, this.targets.stone)}/${this.targets.stone}  L ${Math.min(this.collectedTotals.leaves, this.targets.leaves)}/${this.targets.leaves}`,
+          done: matDone,
+        },
+        {
+          key: 'supercell_bunker',
+          label: 'Build Dual-Roof Storm Bunker',
+          progress: `Fnd ${Math.min(shelter.foundations, this.targets.foundations)}/${this.targets.foundations}  W ${Math.min(shelter.barriers, this.targets.shelterBarriers)}/${this.targets.shelterBarriers}  R ${Math.min(shelter.roofs, this.targets.shelterRoofs)}/${this.targets.shelterRoofs}  Sup ${Math.min(shelter.supports, this.targets.shelterSupports)}/${this.targets.shelterSupports}`,
+          done: shelter.complete,
+        },
+        {
+          key: 'supercell_survive',
+          label: 'Repair & Survive Supercell',
+          progress: `Repairs ${Math.min(this.repairsCount, this.targets.repairsNeeded)}/${this.targets.repairsNeeded} • ${superDone ? 'CLEARED!' : stormPhase === 'active' ? 'Vortex Peak' : 'Prepare'}`,
+          done: superDone,
+        },
+      ];
+    } else if (this.id === 'frozen_wilderness') {
       const cabinsCount = this.lootedSupplyIds.length;
       const cabinsDone = cabinsCount >= this.targets.cabinsSearched;
       const matDone =

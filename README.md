@@ -4,7 +4,7 @@ A 2D top-down HTML5 Canvas survival and shelter-construction game built with mod
 
 ## Core Features
 
-- **Wilderness World & 7 Campaign Levels**: Play Open Wilderness survival (`WildernessWorld`) or any of 7 themed storm survival levels from the main menu (`[Tab]` or click): **LVL 1: CAMPSITE** (`CampsiteWorld`), **LVL 2: FLOODED** (`FloodedForestWorld`), **LVL 3: BLIZZARD** (`BlizzardWorld`), **LVL 4: SANDSTORM** (`DesertWorld`), **LVL 5: HURRICANE** (`CoastalWorld`), **LVL 6: LIGHTNING** (`LightningValleyWorld`), and **LVL 7: FROZEN** (`FrozenWildernessWorld` with icy lakes, snow-covered forests, abandoned cabins, freezing wind-chill, and mid-storm shelter repairs).
+- **Wilderness World & 8-Level Unlockable Campaign**: Play Open Wilderness survival (`WildernessWorld`) or progress through all 8 unlockable campaign survival levels from the main menu (`[Tab]` or click; clearing each level unlocks the next, or toggle **Unlock All Campaign Levels** in `Settings`): **LVL 1: CAMPSITE** (`CampsiteWorld`), **LVL 2: FLOODED** (`FloodedForestWorld`), **LVL 3: BLIZZARD** (`BlizzardWorld`), **LVL 4: SANDSTORM** (`DesertWorld`), **LVL 5: HURRICANE** (`CoastalWorld`), **LVL 6: LIGHTNING** (`LightningValleyWorld`), **LVL 7: FROZEN** (`FrozenWildernessWorld`), and **LVL 8: SUPERCELL** (`SupercellWorld` finale combining hurricane winds, lightning corridors, flood basins, outpost salvage, dual-roof bunker building, and mid-storm repairs).
 - **Resource Gathering**: Gather **Wood**, **Stone**, **Leaves**, **Berries**, **Plant Fiber**, and **Water** with animated harvesting and tool-tier requirements.
 - **Crafting & Tool Progression**: Craft a **Wooden Axe**, **Stone Hammer**, **Rope**, **Wooden Planks**, **Campfire**, **Rainwater Collector**, and **Repair Toolkit**. Tools unlock faster harvesting, bonus yields, and structural repair.
 - **Grid Shelter Construction & Structural Durability**: Snap foundations, walls, doors, roofs, and reinforcement supports onto the world grid. Each component tracks health, storm resistance, and support rules—weak or unsupported roofs/walls fail under storm pressure while reinforced shelters keep you safe.
@@ -72,7 +72,7 @@ node --test tests/systems.test.js
 - `src/config/gameConfig.js` — Difficulty presets, resource definitions, recipes, building pieces, weather & palette config
 - `src/core/` — `Game.js`, `GameLoop.js`, `CanvasScaler.js`
 - `src/scenes/` — `BaseScene.js`, `TitleScene.js`, `ShelterScene.js`
-- `src/world/` — `WildernessWorld.js`, `CampsiteWorld.js`, `FloodedForestWorld.js`, `BlizzardWorld.js`, `DesertWorld.js`, `CoastalWorld.js`, `LightningValleyWorld.js`, `FrozenWildernessWorld.js`
+- `src/world/` — `WildernessWorld.js`, `CampsiteWorld.js`, `FloodedForestWorld.js`, `BlizzardWorld.js`, `DesertWorld.js`, `CoastalWorld.js`, `LightningValleyWorld.js`, `FrozenWildernessWorld.js`, `SupercellWorld.js`
 - `src/entities/` — `Entity.js`, `Survivor.js`, `WorldProp.js`, `ShelterPiece.js`, `CraftedStructure.js`, `WeatherParticle.js`
 - `src/systems/` — `AudioSystem.js`, `AssetManager.js`, `Camera2D.js`, `CollisionSystem.js`, `ConstructionSystem.js`, `CraftingSystem.js`, `EntityManager.js`, `EventBus.js`, `GatheringSystem.js`, `InputManager.js`, `InventorySystem.js`, `LevelSystem.js`, `SaveSystem.js`, `SceneManager.js`, `SettingsSystem.js`, `StormPhysicsSystem.js`, `StormSystem.js`, `StructuralSystem.js`, `SurvivalSystem.js`, `VirtualJoystick.js`, `WeatherSystem.js`
 - `src/ui/` — `SettingsModal.js`
