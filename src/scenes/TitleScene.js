@@ -4,7 +4,7 @@ import { WeatherParticle } from '../entities/WeatherParticle.js';
 import { SettingsModal } from '../ui/SettingsModal.js';
 
 const DIFFICULTY_ORDER = ['easy', 'normal', 'hard'];
-const LEVEL_ORDER = ['wilderness', 'abandoned_campsite', 'flooded_forest'];
+const LEVEL_ORDER = ['wilderness', 'abandoned_campsite', 'flooded_forest', 'mountain_blizzard'];
 
 /**
  * Polished Main Menu screen for Storm Shelter featuring Easy/Normal/Hard
@@ -319,7 +319,9 @@ export class TitleScene extends BaseScene {
           ? palette.warmLantern
           : id === 'flooded_forest'
             ? '#52d1c6'
-            : palette.accentCyan;
+            : id === 'mountain_blizzard'
+              ? '#b4e0ff'
+              : palette.accentCyan;
       ctx.fillStyle = selected
         ? 'rgba(28, 48, 74, 0.96)'
         : hovered
@@ -411,7 +413,9 @@ export class TitleScene extends BaseScene {
           ? 'LVL 1 '
           : this._savedRun.levelId === 'flooded_forest'
             ? 'LVL 2 '
-            : '';
+            : this._savedRun.levelId === 'mountain_blizzard'
+              ? 'LVL 3 '
+              : '';
       ctx.fillText(`CONTINUE (${lvlLbl}${diffLbl})`, w / 2, cBtn.y + 29);
       nextCtaY += 54;
     } else {

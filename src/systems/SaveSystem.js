@@ -102,6 +102,8 @@ export class SaveSystem {
         hunger: scene.survival.hunger,
         thirst: scene.survival.thirst,
         energy: scene.survival.energy,
+        warmth: scene.survival.warmth ?? 100,
+        coldInsulation: scene.survival.coldInsulation ?? 0,
       },
       inventory: {
         resources: { ...scene.inventory.resources },
@@ -183,6 +185,12 @@ export class SaveSystem {
       scene.survival.hunger = saveData.survival.hunger ?? 100;
       scene.survival.thirst = saveData.survival.thirst ?? 100;
       scene.survival.energy = saveData.survival.energy ?? 100;
+      if (saveData.survival.warmth !== undefined) {
+        scene.survival.warmth = saveData.survival.warmth;
+      }
+      if (saveData.survival.coldInsulation !== undefined) {
+        scene.survival.coldInsulation = saveData.survival.coldInsulation;
+      }
       scene.survival.isAlive = scene.survival.health > 0;
     }
 

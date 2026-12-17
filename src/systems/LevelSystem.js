@@ -21,9 +21,11 @@ export class LevelSystem {
       leaves: req.leaves ?? 6,
       supplies: req.supplies ?? 3,
       totalSupplies: req.totalSupplies ?? 4,
+      warmGear: req.warmGear ?? 2,
       foundations: req.foundations ?? 2,
       shelterBarriers: req.shelterBarriers ?? 2,
       shelterRoofs: req.shelterRoofs ?? 1,
+      shelterSupports: req.shelterSupports ?? 1,
     };
 
     this.collectedTotals = {
@@ -31,6 +33,7 @@ export class LevelSystem {
       wood: 0,
       stone: 0,
       leaves: 0,
+      warmGear: 0,
     };
     this.lootedSupplyIds = [];
     this.waterIntrusionEvents = 0;
@@ -65,9 +68,12 @@ export class LevelSystem {
    * Records a found abandoned supply cache ID cleanly without duplicates.
    * @param {string} supplyId
    */
-  recordSupply(supplyId) {
+  recordSupply(supplyId, warmGear = 0) {
     if (!supplyId || this.lootedSupplyIds.includes(supplyId)) return false;
     this.lootedSupplyIds.push(supplyId);
+    if (warmGear > 0) {
+      this.collectedTotals.warmGear += warmGear;
+    }
     return true;
   }
 
@@ -88,12 +94,14 @@ export class LevelSystem {
     let barriers = 0;
     let roofs = 0;
     let foundations = 0;
+    let supports = 0;
 
     for (const p of placedPieces) {
       if (!p || p.destroyed) continue;
       if (p.layer === 'barrier') barriers += 1;
       else if (p.layer === 'roof') roofs += 1;
       else if (p.layer === 'floor') foundations += 1;
+      else if (p.layer === 'support') supports += 1;
     }
 
     const complete =
@@ -101,12 +109,18 @@ export class LevelSystem {
         ? foundations >= this.targets.foundations &&
           barriers >= this.targets.shelterBarriers &&
           roofs >= this.targets.shelterRoofs
-        : barriers >= this.targets.shelterBarriers && roofs >= this.targets.shelterRoofs;
+        : this.id === 'mountain_blizzard'
+          ? foundations >= this.targets.foundations &&
+            barriers >= this.targets.shelterBarriers &&
+            roofs >= this.targets.shelterRoofs &&
+            supports >= this.targets.shelterSupports
+          : barriers >= this.targets.shelterBarriers && roofs >= this.targets.shelterRoofs;
 
     return {
       foundations,
       barriers,
       roofs,
+      supports,
       complete,
     };
   }
@@ -116,8 +130,9 @@ export class LevelSystem {
    * @param {Array<object>} placedPieces
    * @param {string} stormPhase
    * @param {import('./StormPhysicsSystem.js').StormPhysicsSystem | null} [stormPhysics]
+   * @param {import('./SurvivalSystem.js').SurvivalSystem | null} [survival]
    */
-  getStatus(placedPieces = [], stormPhase = 'preparation', stormPhysics = null) {
+  getStatus(placedPieces = [], stormPhase = 'preparation', stormPhysics = null, survival = null) {
     const shelter = this.evaluateShelter(placedPieces);
     const stormDone = this.stormSurvived || stormPhase === 'ended';
     if (stormDone) {
@@ -126,7 +141,43 @@ export class LevelSystem {
 
     let objectives;
 
-    if (this.id === 'flooded_forest') {
+    if (this.id === 'mountain_blizzard') {
+      const matDone =
+        this.collectedTotals.wood >= this.targets.wood &&
+        this.collectedTotals.stone >= this.targets.stone;
+      const gearDone = this.collectedTotals.warmGear >= this.targets.warmGear;
+      const warmPct = Math.round(survival?.warmth ?? 100);
+      const blizzardDone = stormDone && warmPct > 0 && (survival?.isAlive ?? true);
+
+      objectives = [
+        {
+          key: 'blizz_gather',
+          label: 'Collect Dry Wood & Rocks',
+          progress: `Wood ${Math.min(this.collectedTotals.wood, this.targets.wood)}/${this.targets.wood}  Stone ${Math.min(this.collectedTotals.stone, this.targets.stone)}/${this.targets.stone}`,
+          done: matDone,
+        },
+        {
+          key: 'warm_gear',
+          label: 'Find Warm Gear & Supplies',
+          progress: `${Math.min(this.collectedTotals.warmGear, this.targets.warmGear)}/${this.targets.warmGear} Warm Gear`,
+          done: gearDone,
+        },
+        {
+          key: 'insulated_shelter',
+          label: 'Build Insulated Shelter',
+          progress: `Fnd ${Math.min(shelter.foundations, this.targets.foundations)}/${this.targets.foundations}  W ${Math.min(shelter.barriers, this.targets.shelterBarriers)}/${this.targets.shelterBarriers}  R ${Math.min(shelter.roofs, this.targets.shelterRoofs)}/${this.targets.shelterRoofs}  Sup ${Math.min(shelter.supports, this.targets.shelterSupports)}/${this.targets.shelterSupports}`,
+          done: shelter.complete,
+        },
+        {
+          key: 'blizzard_survive',
+          label: 'Keep Warm & Survive Blizzard',
+          progress: blizzardDone
+            ? `Survived (${warmPct}% Warmth)`
+            : `Warmth ${warmPct}% (${survival?.windChillC ?? -12}°C)`,
+          done: blizzardDone,
+        },
+      ];
+    } else if (this.id === 'flooded_forest') {
       const floatDone =
         this.collectedTotals.floatingWood >= this.targets.floatingWood &&
         this.collectedTotals.wood >= this.targets.wood &&
@@ -244,6 +295,7 @@ export class LevelSystem {
       this.collectedTotals.wood = data.collectedTotals.wood ?? 0;
       this.collectedTotals.stone = data.collectedTotals.stone ?? 0;
       this.collectedTotals.leaves = data.collectedTotals.leaves ?? 0;
+      this.collectedTotals.warmGear = data.collectedTotals.warmGear ?? 0;
     }
     if (Array.isArray(data.lootedSupplyIds)) {
       this.lootedSupplyIds = [...data.lootedSupplyIds];

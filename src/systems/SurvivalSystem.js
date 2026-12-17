@@ -25,6 +25,8 @@ export class SurvivalSystem {
     this.maxHunger = this.config.maxHunger ?? 100;
     this.maxThirst = this.config.maxThirst ?? 100;
     this.maxEnergy = this.config.maxEnergy ?? 100;
+    this.maxWarmth = 100;
+    this.temperatureMode = Boolean(options.temperatureMode);
 
     this.reset();
   }
@@ -41,10 +43,25 @@ export class SurvivalSystem {
     this.hunger = this.maxHunger;
     this.thirst = this.maxThirst;
     this.energy = this.maxEnergy;
+    this.warmth = this.maxWarmth;
+    this.coldInsulation = 0;
+    this.ambientTempC = -6;
+    this.windChillC = -12;
     this.isResting = false;
     this.isAlive = true;
     this.isExposedToStorm = false;
     this.causeOfDeath = null;
+  }
+
+  /**
+   * Equips warm clothing / thermal gear layers to reduce freezing rate in mountain blizzards.
+   * @param {number} [layers=1]
+   */
+  addWarmGear(layers = 1) {
+    const qty = Math.max(1, Math.floor(layers));
+    this.coldInsulation = Math.min(0.82, +(this.coldInsulation + qty * 0.28).toFixed(2));
+    this.warmth = Math.min(this.maxWarmth, this.warmth + 12 * qty);
+    return this.coldInsulation;
   }
 
   /**
@@ -200,7 +217,33 @@ export class SurvivalSystem {
       player.staminaRegenMultiplier = regenMult;
     }
 
-    // 4. Health changes from starvation, dehydration, storm exposure, or safe recovery
+    // 4. Temperature & wind-chill simulation (Level 3: The Mountain Blizzard)
+    if (this.temperatureMode) {
+      const windSpeed = weather?.current?.windSpeed ?? 140;
+      const stormActive = context.storm?.phase === 'active' || stormDps >= 2;
+      const insulatedShelter = Boolean(context.insulatedShelter);
+
+      this.ambientTempC = Math.round(-6 - rainIntensity * 11 - (stormActive ? 7 : 0));
+      const windExposure = sheltered ? (insulatedShelter ? 0.12 : 0.35) : 1.0;
+      const windChillDrop = Math.round((windSpeed / 36) * windExposure * (1 - this.coldInsulation * 0.45));
+      this.windChillC = this.ambientTempC - windChillDrop;
+
+      let warmthDeltaPerSec = 0;
+      if (nearCampfire) {
+        warmthDeltaPerSec = context.stokedCampfire ? 15.0 : 10.5;
+      } else if (insulatedShelter) {
+        warmthDeltaPerSec = -(1 - this.coldInsulation) * (stormActive ? 1.1 : 0.5);
+      } else if (sheltered) {
+        warmthDeltaPerSec = -(1 - this.coldInsulation) * (stormActive ? 3.2 : 1.6);
+      } else {
+        const chillMult = 2.6 + (windSpeed / 120) * 1.85 + (stormActive ? 2.4 : 0);
+        warmthDeltaPerSec = -(1 - this.coldInsulation) * chillMult * diffDrain;
+      }
+
+      this.warmth = Math.max(0, Math.min(this.maxWarmth, this.warmth + warmthDeltaPerSec * safeDt));
+    }
+
+    // 5. Health changes from starvation, dehydration, freezing, storm exposure, or safe recovery
     let healthDelta = 0;
     let lethalReason = null;
 
@@ -211,6 +254,10 @@ export class SurvivalSystem {
     if (this.thirst <= 0) {
       healthDelta -= 1.8 * diffDrain;
       lethalReason = 'Dehydration';
+    }
+    if (this.temperatureMode && this.warmth <= 0) {
+      healthDelta -= 3.4 * stormMult;
+      lethalReason = lethalReason ?? 'Freezing (Hypothermia)';
     }
     if (this.isExposedToStorm) {
       healthDelta -= (0.65 + rainIntensity * 0.85) * stormMult;

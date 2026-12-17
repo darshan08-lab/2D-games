@@ -890,6 +890,8 @@ export class AbandonedSupplyProp extends Entity {
     this.label = options.label ?? 'Abandoned Supplies';
     this.variant = options.variant ?? 'crate'; // 'crate' | 'pack' | 'chest'
     this.rewards = { ...(options.rewards ?? { wood: 3, stone: 2, leaves: 2 }) };
+    this.warmGear = options.warmGear ?? 0;
+    this.warmGearLabel = options.warmGearLabel ?? null;
     this.looted = Boolean(options.looted);
     this.interactRadius = 26;
     this.pulsePhase = (x * 0.02 + y * 0.015) % (Math.PI * 2);
@@ -923,9 +925,11 @@ export class AbandonedSupplyProp extends Entity {
 
     this.looted = true;
     const added = inventory.addBundle(this.rewards);
-    const summary = Object.entries(added)
-      .map(([k, v]) => `+${v} ${k.replace('_', ' ')}`)
-      .join(', ');
+    const parts = Object.entries(added).map(([k, v]) => `+${v} ${k.replace('_', ' ')}`);
+    if (this.warmGear > 0) {
+      parts.unshift(this.warmGearLabel ? `+${this.warmGearLabel}` : `+${this.warmGear} Warm Gear`);
+    }
+    const summary = parts.join(', ');
 
     context.gathering?.spawnBurst(this.x, this.y, '#f6b352', 10);
     context.gathering?.spawnPopup(this.x, this.y - 26, summary || 'Supplies Found!', '#f6b352');
@@ -934,9 +938,10 @@ export class AbandonedSupplyProp extends Entity {
       supplyId: this.supplyId,
       label: this.label,
       rewards: added,
+      warmGear: this.warmGear,
     });
     context.showToast?.(`Found ${this.label}: ${summary}`);
-    return { ok: true, rewards: added };
+    return { ok: true, rewards: added, warmGear: this.warmGear };
   }
 
   update(dt) {

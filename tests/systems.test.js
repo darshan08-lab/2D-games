@@ -16,6 +16,7 @@ import { VirtualJoystick } from '../src/systems/VirtualJoystick.js';
 import { WildernessWorld } from '../src/world/WildernessWorld.js';
 import { CampsiteWorld } from '../src/world/CampsiteWorld.js';
 import { FloodedForestWorld } from '../src/world/FloodedForestWorld.js';
+import { BlizzardWorld } from '../src/world/BlizzardWorld.js';
 import { InventorySystem } from '../src/systems/InventorySystem.js';
 import { LevelSystem } from '../src/systems/LevelSystem.js';
 import { GatheringSystem } from '../src/systems/GatheringSystem.js';
@@ -2436,7 +2437,7 @@ test('Phase 16: CampsiteWorld & Level 1 The Abandoned Campsite full playable pro
   assert.equal(game.scenes.currentName, 'title');
 
   const title = game.scenes.currentScene;
-  assert.equal(title.levelRects.length, 3);
+  assert.equal(title.levelRects.length, 4);
   // Click LVL 1: CAMPSITE pill & ENTER SHELTER
   const lvl1Btn = title.levelRects[1];
   listeners.pointerdown?.({
@@ -2742,6 +2743,209 @@ test('Phase 17: FloodedForestWorld, rising water progression, floating wood, ele
   );
   assert.equal(lvl2Status.completedCount, 4);
   assert.equal(lvl2Status.allComplete, true);
+
+  game.destroy();
+});
+
+test('Phase 18: BlizzardWorld, wind-chill & temperature, warm gear, fire warmth, snow mode, and Level 3 completion', () => {
+  // 1. Standalone BlizzardWorld check
+  const world = new BlizzardWorld({ width: 2400, height: 1700 });
+  const em = new EntityManager();
+  const built = world.populate(em);
+  assert.equal(built.shelterBounds, null);
+  assert.ok(built.hearth);
+  assert.equal(built.supplyCaches.length, 3);
+  assert.ok(em.queryByTag('tree').length >= 30);
+  assert.ok(em.queryByTag('rock').length >= 20);
+  assert.equal(world.getZoneAt(1196, 880), 'Alpine Shelter Site');
+  assert.equal(world.getZoneAt(640, 1220), 'Thermal Ice Spring');
+
+  // 2. Full TitleScene -> LVL 3: BLIZZARD -> Dry Wood & Rocks -> Warm Gear -> Insulated Shelter -> Fire Warmth -> Blizzard Completion
+  const ctx = createMockCanvasContext();
+  const listeners = {};
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    removeEventListener: () => {},
+    setPointerCapture: () => {},
+    releasePointerCapture: () => {},
+    focus: () => {},
+  };
+
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.start();
+  nowMs += 16;
+  game.loop.step(nowMs);
+  assert.equal(game.scenes.currentName, 'title');
+
+  const title = game.scenes.currentScene;
+  const lvl3Btn = title.levelRects[3];
+  assert.equal(lvl3Btn.id, 'mountain_blizzard');
+  listeners.pointerdown?.({
+    clientX: lvl3Btn.x + 10,
+    clientY: lvl3Btn.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  assert.equal(title.selectedLevel, 'mountain_blizzard');
+
+  listeners.pointerdown?.({
+    clientX: title.buttonRect.x + 10,
+    clientY: title.buttonRect.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'shelter');
+
+  const scene = game.scenes.currentScene;
+  assert.equal(scene.levelId, 'mountain_blizzard');
+  assert.equal(scene.weather.snowMode, true);
+  assert.equal(scene.survival.temperatureMode, true);
+  assert.ok(scene.survival.windChillC < scene.survival.ambientTempC);
+
+  // Move far from campfire outdoors -> verify cold wind-chill drains warmth
+  scene.player.x = 200;
+  scene.player.y = 200;
+  const startWarmth = scene.survival.warmth;
+  for (let i = 0; i < 30; i += 1) {
+    nowMs += 50;
+    game.loop.step(nowMs);
+  }
+  assert.ok(scene.survival.warmth < startWarmth);
+
+  // Return to Mountain Hearth and stoke via KeyE -> restores warmth toward 100%
+  const hearth = built.hearth;
+  const activeHearth = scene.entities.queryByTag('campfire')[0];
+  scene.player.x = activeHearth.x;
+  scene.player.y = activeHearth.y + 36;
+  nowMs += 16;
+  game.loop.step(nowMs);
+  game.input.pressKey('KeyE');
+  nowMs += 16;
+  game.loop.step(nowMs);
+  game.input.releaseKey('KeyE');
+  assert.ok(activeHearth.stokeTimer > 0);
+  const chilledWarmth = scene.survival.warmth;
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 50;
+    game.loop.step(nowMs);
+  }
+  assert.ok(scene.survival.warmth > chilledWarmth);
+
+  // Collect Dry Wood & Rocks + find 2 Warm Clothing caches
+  scene.inventory.addResource('wood', 18);
+  scene.inventory.addResource('stone', 6);
+  scene.inventory.addResource('leaves', 4);
+  scene.inventory.addResource('fiber', 6);
+
+  for (let i = 0; i < 2; i += 1) {
+    const cache = scene.supplyCaches[i];
+    scene.player.x = cache.x - 24;
+    scene.player.y = cache.y;
+    nowMs += 16;
+    game.loop.step(nowMs);
+    game.input.pressKey('KeyE');
+    nowMs += 16;
+    game.loop.step(nowMs);
+    game.input.releaseKey('KeyE');
+    assert.equal(cache.looted, true);
+  }
+  assert.ok(scene.survival.coldInsulation >= 0.5);
+  assert.equal(scene.levelSystem.collectedTotals.warmGear, 2);
+
+  // Craft planks & rope, then build strong insulated shelter (1 foundation + 3 walls + 1 roof + 1 support)
+  const craftCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+  };
+  scene.crafting.craft('rope', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+
+  const cellA = scene.construction.snapToGrid(1140, 880);
+  const buildCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+    structural: scene.structural,
+    worldBounds: scene.worldBounds,
+  };
+  scene.player.x = 1196;
+  scene.player.y = 785;
+  assert.equal(scene.construction.placePiece('wooden_foundation', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellA.gridX, cellA.gridY, 90, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellA.gridX, cellA.gridY, 270, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('roof_panel', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('reinforcement_support', cellA.gridX, cellA.gridY, 180, buildCtx).ok, true);
+
+  // Trigger mountain blizzard, shelter near hearth & insulated structure, finish blizzard -> Level 3 Complete!
+  const roof = scene.construction.placedPieces.find((p) => p.pieceId === 'roof_panel');
+  scene.player.x = roof.x;
+  scene.player.y = roof.y;
+  scene.storm.remainingSeconds = 0.1;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'active');
+  assert.ok(scene.survival.windChillC <= -15);
+
+  scene.storm.stormRemainingSeconds = 0.1;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'ended');
+
+  const lvl3Status = scene.levelSystem.getStatus(
+    scene.construction.placedPieces,
+    scene.storm.phase,
+    scene.stormPhysics,
+    scene.survival
+  );
+  assert.equal(lvl3Status.completedCount, 4);
+  assert.equal(lvl3Status.allComplete, true);
+  assert.equal(Boolean(hearth), true);
 
   game.destroy();
 });
