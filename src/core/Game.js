@@ -8,6 +8,7 @@ import { AssetManager } from '../systems/AssetManager.js';
 import { Camera2D } from '../systems/Camera2D.js';
 import { SettingsSystem } from '../systems/SettingsSystem.js';
 import { AudioSystem } from '../systems/AudioSystem.js';
+import { SaveSystem } from '../systems/SaveSystem.js';
 import { TitleScene } from '../scenes/TitleScene.js';
 import { ShelterScene } from '../scenes/ShelterScene.js';
 
@@ -38,6 +39,7 @@ export class Game {
     this.events = new EventBus();
     this.settings = new SettingsSystem(this.events);
     this.audio = new AudioSystem(this.events, this.settings);
+    this.saveSystem = new SaveSystem(this.events);
     this.assets = new AssetManager(this.events);
     this.scaler = new CanvasScaler(this.canvas, this.container, {
       logicalWidth: config.logicalWidth,
@@ -98,6 +100,7 @@ export class Game {
       events: this.events,
       settings: this.settings,
       audio: this.audio,
+      saveSystem: this.saveSystem,
       assets: this.assets,
       scaler: this.scaler,
       input: this.input,

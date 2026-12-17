@@ -65,9 +65,10 @@ export class ShelterScene extends BaseScene {
     this._survivalActionRects = { eat: null, drink: null, rest: null };
     this._topBarRects = { bag: null, pause: null };
     this._inventoryHitboxes = { closeRect: null, eatRect: null, drinkRect: null, toolRects: [] };
-    this._pauseHitboxes = { resume: null, settings: null, restart: null, menu: null };
+    this._pauseHitboxes = { resume: null, save: null, settings: null, restart: null, menu: null };
     this._endHitboxes = { primary: null, secondary: null, tertiary: null };
     this._stormGustTimer = 22;
+    this._autoSaveTimer = 20;
     this._lightningTimer = 7;
     this._buildUiHitboxes = {
       pieceRects: [],
@@ -178,6 +179,11 @@ export class ShelterScene extends BaseScene {
     );
 
     this._applySettings(context);
+    this._autoSaveTimer = 20;
+    if (params?.saveData && context.saveSystem) {
+      context.saveSystem.applyToScene(this, params.saveData, context.config);
+      this._showToast('Saved Game Loaded!');
+    }
     context.camera.centerOn(this.player.x, this.player.y);
     this.construction.aimInFrontOfPlayer(this.player);
   }
@@ -248,15 +254,23 @@ export class ShelterScene extends BaseScene {
       const lx = input.pointer.x;
       const ly = input.pointer.y;
       if (this._hitRect(lx, ly, this._pauseHitboxes.resume)) {
+        context.audio?.play('ui_click');
         loop.resume();
         this.storm?.resume();
+      } else if (this._hitRect(lx, ly, this._pauseHitboxes.save)) {
+        context.audio?.play('ui_click');
+        const saved = context.saveSystem?.saveScene(this);
+        if (saved) this._showToast(saved.message);
       } else if (this._hitRect(lx, ly, this._pauseHitboxes.settings)) {
+        context.audio?.play('ui_click');
         this.settingsModal.open();
       } else if (this._hitRect(lx, ly, this._pauseHitboxes.restart)) {
+        context.audio?.play('ui_click');
         loop.resume();
         this.storm?.resume();
         scenes.switchTo('shelter', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.35);
       } else if (this._hitRect(lx, ly, this._pauseHitboxes.menu)) {
+        context.audio?.play('ui_click');
         loop.resume();
         this.storm?.resume();
         scenes.switchTo('title', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.4);
@@ -299,7 +313,7 @@ export class ShelterScene extends BaseScene {
         const lx = input.pointer.x;
         const ly = input.pointer.y;
         if (this._hitRect(lx, ly, this._endHitboxes.primary)) {
-          this._victoryDismissed = true;
+          this._victoryDismissed = false;
           this.storm.reset(this.difficulty.preparationDuration, this.difficulty.stormDuration);
           this._showToast('Freeplay: Next storm cycle started!');
           return;
@@ -519,6 +533,12 @@ export class ShelterScene extends BaseScene {
 
     if (this.toastTimer > 0) {
       this.toastTimer = Math.max(0, this.toastTimer - dt);
+    }
+
+    this._autoSaveTimer -= dt;
+    if (this._autoSaveTimer <= 0) {
+      this._autoSaveTimer = 20;
+      context.saveSystem?.saveScene(this);
     }
 
     this.generatorPhase += dt * (this.generatorOverdrive ? 8.5 : 4.2);
@@ -1606,10 +1626,15 @@ export class ShelterScene extends BaseScene {
     if (!this.inventory) return;
     const tools = this.inventory.tools;
     const compact = w < 900;
-    const slotW = compact ? 84 : 110;
+    const baseSlotW = compact ? 84 : 110;
+    const baseActionW = compact ? 74 : 96;
+    const baseGap = compact ? 5 : 8;
+    const rawW = tools.length * baseSlotW + baseActionW * 2 + (tools.length + 1) * baseGap;
+    const fitScale = rawW > w - 16 ? (w - 16) / rawW : 1;
+    const slotW = Math.floor(baseSlotW * fitScale);
     const slotH = 50;
-    const actionBtnW = compact ? 74 : 96;
-    const gap = compact ? 5 : 8;
+    const actionBtnW = Math.floor(baseActionW * fitScale);
+    const gap = Math.max(3, Math.floor(baseGap * fitScale));
     const totalW = tools.length * slotW + actionBtnW * 2 + (tools.length + 1) * gap;
     const startX = (w - totalW) / 2;
     const y = h - 106;
@@ -1644,7 +1669,7 @@ export class ShelterScene extends BaseScene {
 
       ctx.fillStyle = locked ? 'rgba(142, 165, 192, 0.5)' : palette.textPrimary;
       ctx.font = '600 12px "Segoe UI", system-ui, sans-serif';
-      ctx.fillText(locked ? `${tool.name} *` : tool.name, x + 8, y + 33);
+      ctx.fillText(locked ? `${tool.name} *` : tool.name, x + 8, y + 33, slotW - 14);
 
       if (!locked && Number.isFinite(tool.maxDurability)) {
         const pct = Math.max(0, Math.min(1, tool.durability / tool.maxDurability));
@@ -1682,10 +1707,15 @@ export class ShelterScene extends BaseScene {
     const con = this.construction;
     const pieces = con.pieces;
     const compact = w < 900;
-    const slotW = compact ? 72 : 92;
+    const baseSlotW = compact ? 72 : 92;
+    const baseActW = compact ? 60 : 72;
+    const baseGap = compact ? 4 : 6;
+    const rawW = pieces.length * baseSlotW + baseActW * 3 + (pieces.length + 2) * baseGap;
+    const fitScale = rawW > w - 16 ? (w - 16) / rawW : 1;
+    const slotW = Math.floor(baseSlotW * fitScale);
     const slotH = 54;
-    const actW = compact ? 60 : 72;
-    const gap = compact ? 4 : 6;
+    const actW = Math.floor(baseActW * fitScale);
+    const gap = Math.max(2, Math.floor(baseGap * fitScale));
     const totalW = pieces.length * slotW + actW * 3 + (pieces.length + 2) * gap;
     const startX = (w - totalW) / 2;
     const y = h - 110;
@@ -1717,7 +1747,7 @@ export class ShelterScene extends BaseScene {
 
       ctx.fillStyle = palette.textPrimary;
       ctx.font = '600 12px "Segoe UI", system-ui, sans-serif';
-      ctx.fillText(piece.name, x + 8, y + 32);
+      ctx.fillText(piece.name, x + 8, y + 32, slotW - 12);
 
       // Compact cost summary
       const costStr = Object.entries(piece.cost)
@@ -2311,8 +2341,8 @@ export class ShelterScene extends BaseScene {
 
   _renderPauseOverlay(ctx, w, h, palette, context) {
     const pointer = context?.input?.pointer;
-    const panelW = 360;
-    const panelH = 310;
+    const panelW = Math.min(360, w - 28);
+    const panelH = 354;
     const px = w / 2 - panelW / 2;
     const py = h / 2 - panelH / 2;
 
@@ -2341,13 +2371,19 @@ export class ShelterScene extends BaseScene {
     const btnH = 42;
     const bx = px + 28;
     const resume = { x: bx, y: py + 82, w: btnW, h: btnH };
-    const settings = { x: bx, y: py + 134, w: btnW, h: btnH };
-    const restart = { x: bx, y: py + 186, w: btnW, h: btnH };
-    const menu = { x: bx, y: py + 238, w: btnW, h: btnH };
-    this._pauseHitboxes = { resume, settings, restart, menu };
+    const save = { x: bx, y: py + 134, w: btnW, h: btnH };
+    const settings = { x: bx, y: py + 186, w: btnW, h: btnH };
+    const restart = { x: bx, y: py + 238, w: btnW, h: btnH };
+    const menu = { x: bx, y: py + 290, w: btnW, h: btnH };
+    this._pauseHitboxes = { resume, save, settings, restart, menu };
 
     const specs = [
       { rect: resume, label: 'RESUME [P / ESC]', accent: palette.success },
+      {
+        rect: save,
+        label: this.toastTimer > 0 && this.toastText === 'Game Saved!' ? 'GAME SAVED!' : 'SAVE GAME',
+        accent: palette.accentCyan,
+      },
       { rect: settings, label: 'SETTINGS', accent: palette.accentCyan },
       { rect: restart, label: 'RESTART RUN', accent: palette.warmLantern },
       { rect: menu, label: 'MAIN MENU [M]', accent: palette.danger },
@@ -2363,7 +2399,7 @@ export class ShelterScene extends BaseScene {
 
   _renderGameOverOverlay(ctx, w, h, palette, context) {
     const pointer = context?.input?.pointer;
-    const panelW = 440;
+    const panelW = Math.min(440, w - 28);
     const panelH = 264;
     const px = w / 2 - panelW / 2;
     const py = h / 2 - panelH / 2;
@@ -2383,14 +2419,15 @@ export class ShelterScene extends BaseScene {
     ctx.textAlign = 'center';
     ctx.fillStyle = palette.danger;
     ctx.font = '700 28px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('SURVIVOR COLLAPSED', w / 2, py + 48);
+    ctx.fillText('SURVIVOR COLLAPSED', w / 2, py + 48, panelW - 32);
 
     ctx.fillStyle = palette.textPrimary;
     ctx.font = '500 14px "Segoe UI", system-ui, sans-serif';
     ctx.fillText(
       `Cause: ${this.survival?.causeOfDeath ?? 'Storm'}  •  Difficulty: ${this.difficulty?.label ?? 'HARD'}`,
       w / 2,
-      py + 82
+      py + 82,
+      panelW - 32
     );
 
     const built = this.construction?.placedPieces.filter((p) => !p.destroyed).length ?? 0;
@@ -2421,7 +2458,7 @@ export class ShelterScene extends BaseScene {
 
   _renderVictoryOverlay(ctx, w, h, palette, context) {
     const pointer = context?.input?.pointer;
-    const panelW = 480;
+    const panelW = Math.min(480, w - 28);
     const panelH = 330;
     const px = w / 2 - panelW / 2;
     const py = h / 2 - panelH / 2;
@@ -2446,14 +2483,15 @@ export class ShelterScene extends BaseScene {
 
     ctx.fillStyle = palette.textPrimary;
     ctx.font = '700 30px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('STORM SURVIVED!', w / 2, py + 66);
+    ctx.fillText('STORM SURVIVED!', w / 2, py + 66, panelW - 32);
 
     ctx.fillStyle = palette.textMuted;
     ctx.font = '500 13px Consolas, monospace';
     ctx.fillText(
       `Health: ${Math.round(this.survival?.health ?? 100)}%   |   Shelter: ${summary?.totalPieces ?? 0} pcs (${summary?.averageHealthPct ?? 100}% HP)`,
       w / 2,
-      py + 104
+      py + 104,
+      panelW - 32
     );
 
     const primary = { x: px + 40, y: py + 136, w: panelW - 80, h: 42 };

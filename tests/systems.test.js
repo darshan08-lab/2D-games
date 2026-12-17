@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { computeCanvasLayout } from '../src/core/CanvasScaler.js';
 import { GameLoop } from '../src/core/GameLoop.js';
@@ -22,6 +25,7 @@ import { StormPhysicsSystem } from '../src/systems/StormPhysicsSystem.js';
 import { SurvivalSystem } from '../src/systems/SurvivalSystem.js';
 import { AudioSystem } from '../src/systems/AudioSystem.js';
 import { SettingsSystem } from '../src/systems/SettingsSystem.js';
+import { SaveSystem } from '../src/systems/SaveSystem.js';
 import { Game } from '../src/core/Game.js';
 import { Entity } from '../src/entities/Entity.js';
 import { Survivor } from '../src/entities/Survivor.js';
@@ -2048,4 +2052,312 @@ test('Cross-platform: Portrait & Landscape layouts, mouse wheel, multitouch, and
   game.loop.step(nowMs);
 
   game.destroy();
+});
+
+test('SaveSystem persists and restores full run via Pause Menu and TitleScene CONTINUE', () => {
+  const storeMap = new Map();
+  const mockStorage = {
+    getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
+    setItem: (k, v) => storeMap.set(k, String(v)),
+    removeItem: (k) => storeMap.delete(k),
+  };
+
+  const ctx = createMockCanvasContext();
+  const listeners = {};
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: (ev, fn) => {
+      listeners[ev] = fn;
+    },
+    removeEventListener: () => {},
+    setPointerCapture: () => {},
+    releasePointerCapture: () => {},
+    focus: () => {},
+  };
+
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.saveSystem = new SaveSystem(game.events, mockStorage);
+  game.context.saveSystem = game.saveSystem;
+
+  game.start();
+  game.scenes.switchTo('shelter', { difficultyId: 'hard' });
+  const scene = game.scenes.currentScene;
+
+  // Give player wood/stone/fiber, craft Wooden Axe + Campfire, place 2 shelter pieces
+  scene.inventory.addResource('wood', 24);
+  scene.inventory.addResource('wooden_planks', 12);
+  scene.inventory.addResource('stone', 12);
+  scene.inventory.addResource('fiber', 10);
+  scene.inventory.addResource('leaves', 8);
+
+  const craftCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+  };
+  assert.equal(scene.crafting.craft('wooden_axe', craftCtx).ok, true);
+  assert.equal(scene.crafting.craft('campfire', craftCtx).ok, true);
+
+  scene.construction.toggleBuildMode(true);
+  const buildCell = scene.construction.aimAtWorld(scene.player.x + 120, scene.player.y);
+  const buildCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+    worldBounds: game.config.worldBounds,
+    structural: scene.structural,
+  };
+  assert.equal(
+    scene.construction.placePiece('wooden_foundation', buildCell.gridX, buildCell.gridY, 0, buildCtx).ok,
+    true
+  );
+  assert.equal(
+    scene.construction.placePiece('wooden_wall', buildCell.gridX, buildCell.gridY, 0, buildCtx).ok,
+    true
+  );
+  scene.construction.toggleBuildMode(false);
+
+  scene.survival.health = 77;
+  scene.storm.remainingSeconds = 42;
+
+  nowMs += 16;
+  game.loop.step(nowMs);
+
+  // Pause & click SAVE GAME button
+  listeners.pointerdown?.({
+    clientX: scene._topBarRects.pause.x + 10,
+    clientY: scene._topBarRects.pause.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  assert.equal(game.loop.isPaused, true);
+
+  listeners.pointerdown?.({
+    clientX: scene._pauseHitboxes.save.x + 10,
+    clientY: scene._pauseHitboxes.save.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  assert.equal(game.saveSystem.hasSave(), true);
+
+  // Return to TitleScene and click CONTINUE
+  listeners.pointerdown?.({
+    clientX: scene._pauseHitboxes.menu.x + 10,
+    clientY: scene._pauseHitboxes.menu.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'title');
+
+  const title = game.scenes.currentScene;
+  assert.ok(title.continueRect);
+  listeners.pointerdown?.({
+    clientX: title.continueRect.x + 10,
+    clientY: title.continueRect.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'shelter');
+
+  const restored = game.scenes.currentScene;
+  assert.ok(restored.survival.health >= 76 && restored.survival.health <= 79);
+  assert.equal(restored.inventory.getTool('axe').name, 'Wooden Axe');
+  assert.equal(restored.construction.placedPieces.length, 2);
+  assert.equal(restored.entities.queryByTag('campfire').length, 2); // 1 wilderness + 1 crafted
+  assert.ok(Math.abs(restored.storm.remainingSeconds - 42) < 1);
+
+  game.saveSystem.clearSave();
+  assert.equal(game.saveSystem.hasSave(), false);
+  game.destroy();
+});
+
+test('Final QA: End-to-end gameplay cycle, portrait responsiveness, Victory Freeplay, and PWA integrity', () => {
+  const ctx = createMockCanvasContext();
+  const listeners = {};
+  let containerW = 1280;
+  let containerH = 720;
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: containerW, height: containerH }),
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    removeEventListener: () => {},
+    setPointerCapture: () => {},
+    releasePointerCapture: () => {},
+    focus: () => {},
+  };
+
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: containerW, height: containerH }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.start();
+  nowMs += 16;
+  game.loop.step(nowMs);
+  assert.equal(game.scenes.currentName, 'title');
+
+  // Verify portrait responsive layout keeps title pills and hotbar within viewport bounds
+  containerW = 405;
+  containerH = 720;
+  game.scaler.resize();
+  nowMs += 16;
+  game.loop.step(nowMs);
+  const title = game.scenes.currentScene;
+  for (const dr of title.diffRects) {
+    assert.ok(dr.x >= 0 && dr.x + dr.w <= game.scaler.logicalWidth);
+  }
+
+  // Launch Easy difficulty via keyboard
+  game.input.pressKey('Digit1');
+  nowMs += 16;
+  game.loop.step(nowMs);
+  game.input.releaseKey('Digit1');
+  game.input.pressKey('Enter');
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'shelter');
+
+  const scene = game.scenes.currentScene;
+  assert.equal(scene.difficulty.id, 'easy');
+  assert.ok(scene._craftToggleRect.x + scene._craftToggleRect.w <= game.scaler.logicalWidth);
+
+  // Switch back to 1280x720 desktop for full gameplay cycle
+  containerW = 1280;
+  containerH = 720;
+  game.scaler.resize();
+  nowMs += 16;
+  game.loop.step(nowMs);
+
+  // Gather / Craft / Build enclosed shelter cell / Survive storm -> Victory
+  scene.inventory.addResource('wood', 24);
+  scene.inventory.addResource('wooden_planks', 12);
+  scene.inventory.addResource('leaves', 10);
+  const buildCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+    worldBounds: game.config.worldBounds,
+    structural: scene.structural,
+  };
+  const shelterCell = scene.construction.aimAtWorld(scene.player.x, scene.player.y);
+  assert.equal(
+    scene.construction.placePiece('wooden_foundation', shelterCell.gridX, shelterCell.gridY, 0, buildCtx).ok,
+    true
+  );
+  assert.equal(
+    scene.construction.placePiece('roof_panel', shelterCell.gridX, shelterCell.gridY, 0, buildCtx).ok,
+    true
+  );
+
+  // Fast-forward prep -> storm -> victory (accounting for GameLoop 0.05s maxFrameDelta clamp)
+  scene.storm.remainingSeconds = 0.2;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'active');
+
+  scene.storm.stormRemainingSeconds = 0.2;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'ended');
+  assert.ok(scene._endHitboxes.primary && scene._endHitboxes.secondary && scene._endHitboxes.tertiary);
+
+  // Verify Freeplay button starts a fresh cycle without suppressing future Victory screens
+  listeners.pointerdown?.({
+    clientX: scene._endHitboxes.primary.x + 10,
+    clientY: scene._endHitboxes.primary.y + 10,
+    pointerType: 'mouse',
+    pointerId: 2,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 2, button: 0 });
+  assert.equal(scene.storm.phase, 'preparation');
+  assert.equal(scene._victoryDismissed, false);
+
+  game.destroy();
+
+  // Verify PWA manifest & Service Worker precache integrity
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, 'manifest.webmanifest'), 'utf8'));
+  assert.equal(manifest.name, 'Storm Shelter');
+  assert.equal(manifest.display, 'standalone');
+  assert.ok(fs.existsSync(path.join(rootDir, 'assets/icon.svg')));
+  assert.ok(fs.existsSync(path.join(rootDir, 'sw.js')));
+
+  const swText = fs.readFileSync(path.join(rootDir, 'sw.js'), 'utf8');
+  const matches = [...swText.matchAll(/'(\.\/[^']+)'/g)].map((m) => m[1]);
+  assert.ok(matches.length >= 35);
+  for (const rel of matches) {
+    const normalized = rel === './' ? 'index.html' : rel.slice(2);
+    assert.ok(fs.existsSync(path.join(rootDir, normalized)), `Missing sw.js precache file: ${rel}`);
+  }
 });

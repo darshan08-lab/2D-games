@@ -1,0 +1,20 @@
+{
+  "name": "Storm Shelter",
+  "short_name": "Storm Shelter",
+  "description": "2D HTML5 Canvas survival and shelter construction game against dynamic storms.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#06090f",
+  "theme_color": "#06090f",
+  "categories": ["games"],
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
