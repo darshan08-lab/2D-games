@@ -4,7 +4,7 @@ import { WeatherParticle } from '../entities/WeatherParticle.js';
 import { SettingsModal } from '../ui/SettingsModal.js';
 
 const DIFFICULTY_ORDER = ['easy', 'normal', 'hard'];
-const LEVEL_ORDER = ['wilderness', 'abandoned_campsite'];
+const LEVEL_ORDER = ['wilderness', 'abandoned_campsite', 'flooded_forest'];
 
 /**
  * Polished Main Menu screen for Storm Shelter featuring Easy/Normal/Hard
@@ -290,7 +290,7 @@ export class TitleScene extends BaseScene {
     // Mode / Level selector pills
     const levels = context.config.levels ?? {};
     const lvlGap = w < 520 ? 8 : 14;
-    const lvlW = Math.min(188, Math.floor((w - 32 - lvlGap) / 2));
+    const lvlW = Math.min(144, Math.floor((w - 32 - lvlGap * (LEVEL_ORDER.length - 1)) / LEVEL_ORDER.length));
     const lvlH = 38;
     const lvlTotalW = LEVEL_ORDER.length * lvlW + (LEVEL_ORDER.length - 1) * lvlGap;
     const lvlStartX = w / 2 - lvlTotalW / 2;
@@ -314,7 +314,12 @@ export class TitleScene extends BaseScene {
         pointer.y <= lvlY + lvlH;
       this.levelRects.push({ id, x: lx, y: lvlY, w: lvlW, h: lvlH });
 
-      const accent = id === 'abandoned_campsite' ? palette.warmLantern : palette.accentCyan;
+      const accent =
+        id === 'abandoned_campsite'
+          ? palette.warmLantern
+          : id === 'flooded_forest'
+            ? '#52d1c6'
+            : palette.accentCyan;
       ctx.fillStyle = selected
         ? 'rgba(28, 48, 74, 0.96)'
         : hovered
@@ -401,7 +406,12 @@ export class TitleScene extends BaseScene {
       ctx.fillStyle = palette.textPrimary;
       ctx.font = '700 14.5px "Segoe UI", system-ui, sans-serif';
       const diffLbl = String(this._savedRun.difficultyId ?? 'hard').toUpperCase();
-      const lvlLbl = this._savedRun.levelId === 'abandoned_campsite' ? 'LVL 1 ' : '';
+      const lvlLbl =
+        this._savedRun.levelId === 'abandoned_campsite'
+          ? 'LVL 1 '
+          : this._savedRun.levelId === 'flooded_forest'
+            ? 'LVL 2 '
+            : '';
       ctx.fillText(`CONTINUE (${lvlLbl}${diffLbl})`, w / 2, cBtn.y + 29);
       nextCtaY += 54;
     } else {

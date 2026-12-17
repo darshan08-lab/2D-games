@@ -1,6 +1,6 @@
 /**
  * Tracks level-specific objectives, resource collection milestones, abandoned supply caches,
- * shelter completion requirements, and final completion grading.
+ * floating wood, flood-sealing status, and final completion grading.
  */
 export class LevelSystem {
   /**
@@ -15,21 +15,25 @@ export class LevelSystem {
 
     const req = levelConfig?.objectives ?? {};
     this.targets = {
+      floatingWood: req.floatingWood ?? 4,
       wood: req.wood ?? 6,
       stone: req.stone ?? 4,
       leaves: req.leaves ?? 6,
       supplies: req.supplies ?? 3,
       totalSupplies: req.totalSupplies ?? 4,
+      foundations: req.foundations ?? 2,
       shelterBarriers: req.shelterBarriers ?? 2,
       shelterRoofs: req.shelterRoofs ?? 1,
     };
 
     this.collectedTotals = {
+      floatingWood: 0,
       wood: 0,
       stone: 0,
       leaves: 0,
     };
     this.lootedSupplyIds = [];
+    this.waterIntrusionEvents = 0;
     this.stormSurvived = false;
     this._completedKeys = new Set();
   }
@@ -48,6 +52,16 @@ export class LevelSystem {
   }
 
   /**
+   * Increments floating driftwood pile counter when harvested in flooded levels.
+   * @param {number} [count=1]
+   */
+  recordFloatingWood(count = 1) {
+    const qty = Math.max(0, Math.floor(count));
+    if (qty <= 0) return;
+    this.collectedTotals.floatingWood += qty;
+  }
+
+  /**
    * Records a found abandoned supply cache ID cleanly without duplicates.
    * @param {string} supplyId
    */
@@ -55,6 +69,15 @@ export class LevelSystem {
     if (!supplyId || this.lootedSupplyIds.includes(supplyId)) return false;
     this.lootedSupplyIds.push(supplyId);
     return true;
+  }
+
+  /**
+   * Tracks whether floodwaters entered an unsealed shelter during heavy surge.
+   */
+  recordWaterIntrusion(isIntruding) {
+    if (isIntruding) {
+      this.waterIntrusionEvents += 1;
+    }
   }
 
   /**
@@ -73,12 +96,18 @@ export class LevelSystem {
       else if (p.layer === 'floor') foundations += 1;
     }
 
+    const complete =
+      this.id === 'flooded_forest'
+        ? foundations >= this.targets.foundations &&
+          barriers >= this.targets.shelterBarriers &&
+          roofs >= this.targets.shelterRoofs
+        : barriers >= this.targets.shelterBarriers && roofs >= this.targets.shelterRoofs;
+
     return {
       foundations,
       barriers,
       roofs,
-      complete:
-        barriers >= this.targets.shelterBarriers && roofs >= this.targets.shelterRoofs,
+      complete,
     };
   }
 
@@ -86,48 +115,96 @@ export class LevelSystem {
    * Returns ordered checklist items and overall completion metrics for HUD & completion UI.
    * @param {Array<object>} placedPieces
    * @param {string} stormPhase
+   * @param {import('./StormPhysicsSystem.js').StormPhysicsSystem | null} [stormPhysics]
    */
-  getStatus(placedPieces = [], stormPhase = 'preparation') {
-    const gatherDone =
-      this.collectedTotals.wood >= this.targets.wood &&
-      this.collectedTotals.stone >= this.targets.stone &&
-      this.collectedTotals.leaves >= this.targets.leaves;
-
-    const suppliesCount = this.lootedSupplyIds.length;
-    const suppliesDone = suppliesCount >= this.targets.supplies;
-
+  getStatus(placedPieces = [], stormPhase = 'preparation', stormPhysics = null) {
     const shelter = this.evaluateShelter(placedPieces);
     const stormDone = this.stormSurvived || stormPhase === 'ended';
     if (stormDone) {
       this.stormSurvived = true;
     }
 
-    const objectives = [
-      {
-        key: 'gather',
-        label: 'Gather Wood, Stone & Leaves',
-        progress: `W ${Math.min(this.collectedTotals.wood, this.targets.wood)}/${this.targets.wood}  S ${Math.min(this.collectedTotals.stone, this.targets.stone)}/${this.targets.stone}  L ${Math.min(this.collectedTotals.leaves, this.targets.leaves)}/${this.targets.leaves}`,
-        done: gatherDone,
-      },
-      {
-        key: 'supplies',
-        label: 'Find Abandoned Supplies',
-        progress: `${Math.min(suppliesCount, this.targets.supplies)}/${this.targets.supplies} Caches`,
-        done: suppliesDone,
-      },
-      {
-        key: 'shelter',
-        label: 'Build Basic Shelter',
-        progress: `Walls ${Math.min(shelter.barriers, this.targets.shelterBarriers)}/${this.targets.shelterBarriers}  Roof ${Math.min(shelter.roofs, this.targets.shelterRoofs)}/${this.targets.shelterRoofs}`,
-        done: shelter.complete,
-      },
-      {
-        key: 'storm',
-        label: 'Survive the Storm',
-        progress: stormDone ? 'Survived!' : stormPhase === 'active' ? 'In Storm' : 'Prepare',
-        done: stormDone,
-      },
-    ];
+    let objectives;
+
+    if (this.id === 'flooded_forest') {
+      const floatDone =
+        this.collectedTotals.floatingWood >= this.targets.floatingWood &&
+        this.collectedTotals.wood >= this.targets.wood &&
+        this.collectedTotals.stone >= this.targets.stone &&
+        this.collectedTotals.leaves >= this.targets.leaves;
+
+      const floodEval = stormPhysics
+        ? stormPhysics.evaluateFloodProtection(placedPieces)
+        : { isSealed: shelter.complete, waterIntruding: false, leakingRoofs: 0 };
+
+      const sealDone = shelter.complete && floodEval.isSealed && !floodEval.waterIntruding;
+
+      objectives = [
+        {
+          key: 'floating_gather',
+          label: 'Collect Floating Wood & Supplies',
+          progress: `Float ${Math.min(this.collectedTotals.floatingWood, this.targets.floatingWood)}/${this.targets.floatingWood}  W ${Math.min(this.collectedTotals.wood, this.targets.wood)}/${this.targets.wood}  S ${Math.min(this.collectedTotals.stone, this.targets.stone)}/${this.targets.stone}  L ${Math.min(this.collectedTotals.leaves, this.targets.leaves)}/${this.targets.leaves}`,
+          done: floatDone,
+        },
+        {
+          key: 'elevated_shelter',
+          label: 'Build Elevated Shelter',
+          progress: `Fnd ${Math.min(shelter.foundations, this.targets.foundations)}/${this.targets.foundations}  Walls ${Math.min(shelter.barriers, this.targets.shelterBarriers)}/${this.targets.shelterBarriers}  Roof ${Math.min(shelter.roofs, this.targets.shelterRoofs)}/${this.targets.shelterRoofs}`,
+          done: shelter.complete,
+        },
+        {
+          key: 'keep_dry',
+          label: 'Keep Floodwater Out',
+          progress: !shelter.complete
+            ? 'Seal Shelter'
+            : floodEval.waterIntruding
+              ? 'Repair Leaks!'
+              : 'Dry & Sealed',
+          done: sealDone,
+        },
+        {
+          key: 'storm',
+          label: 'Survive Heavy Rain & Flood',
+          progress: stormDone ? 'Survived!' : stormPhase === 'active' ? 'Peak Flood' : 'Flood Rising',
+          done: stormDone,
+        },
+      ];
+    } else {
+      const gatherDone =
+        this.collectedTotals.wood >= this.targets.wood &&
+        this.collectedTotals.stone >= this.targets.stone &&
+        this.collectedTotals.leaves >= this.targets.leaves;
+
+      const suppliesCount = this.lootedSupplyIds.length;
+      const suppliesDone = suppliesCount >= this.targets.supplies;
+
+      objectives = [
+        {
+          key: 'gather',
+          label: 'Gather Wood, Stone & Leaves',
+          progress: `W ${Math.min(this.collectedTotals.wood, this.targets.wood)}/${this.targets.wood}  S ${Math.min(this.collectedTotals.stone, this.targets.stone)}/${this.targets.stone}  L ${Math.min(this.collectedTotals.leaves, this.targets.leaves)}/${this.targets.leaves}`,
+          done: gatherDone,
+        },
+        {
+          key: 'supplies',
+          label: 'Find Abandoned Supplies',
+          progress: `${Math.min(suppliesCount, this.targets.supplies)}/${this.targets.supplies} Caches`,
+          done: suppliesDone,
+        },
+        {
+          key: 'shelter',
+          label: 'Build Basic Shelter',
+          progress: `Walls ${Math.min(shelter.barriers, this.targets.shelterBarriers)}/${this.targets.shelterBarriers}  Roof ${Math.min(shelter.roofs, this.targets.shelterRoofs)}/${this.targets.shelterRoofs}`,
+          done: shelter.complete,
+        },
+        {
+          key: 'storm',
+          label: 'Survive the Storm',
+          progress: stormDone ? 'Survived!' : stormPhase === 'active' ? 'In Storm' : 'Prepare',
+          done: stormDone,
+        },
+      ];
+    }
 
     const newlyCompleted = [];
     for (const obj of objectives) {
@@ -155,6 +232,7 @@ export class LevelSystem {
       levelId: this.id,
       collectedTotals: { ...this.collectedTotals },
       lootedSupplyIds: [...this.lootedSupplyIds],
+      waterIntrusionEvents: this.waterIntrusionEvents,
       stormSurvived: this.stormSurvived,
     };
   }
@@ -162,6 +240,7 @@ export class LevelSystem {
   restore(data, supplyCaches = []) {
     if (!data) return;
     if (data.collectedTotals) {
+      this.collectedTotals.floatingWood = data.collectedTotals.floatingWood ?? 0;
       this.collectedTotals.wood = data.collectedTotals.wood ?? 0;
       this.collectedTotals.stone = data.collectedTotals.stone ?? 0;
       this.collectedTotals.leaves = data.collectedTotals.leaves ?? 0;
@@ -175,6 +254,7 @@ export class LevelSystem {
         }
       }
     }
+    this.waterIntrusionEvents = data.waterIntrusionEvents ?? 0;
     this.stormSurvived = Boolean(data.stormSurvived);
   }
 }

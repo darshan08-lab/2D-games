@@ -3,7 +3,7 @@
  */
 export const GAME_CONFIG = Object.freeze({
   title: 'Storm Shelter',
-  phaseLabel: 'PHASE 16 — LEVEL 1: THE ABANDONED CAMPSITE',
+  phaseLabel: 'PHASE 17 — LEVEL 2: THE FLOODED FOREST',
   logicalWidth: 1280,
   logicalHeight: 720,
   maxDpr: 2,
@@ -39,6 +39,24 @@ export const GAME_CONFIG = Object.freeze({
         shelterRoofs: 1,
       },
       summary: 'Level 1: Collect wood, stones & leaves, find abandoned supplies, and build shelter before the storm.',
+    },
+    flooded_forest: {
+      id: 'flooded_forest',
+      label: 'LVL 2: FLOODED',
+      title: 'Level 2: The Flooded Forest',
+      worldBounds: { width: 2400, height: 1700 },
+      preparationDuration: 125,
+      stormDuration: 55,
+      objectives: {
+        floatingWood: 4,
+        wood: 10,
+        stone: 4,
+        leaves: 6,
+        foundations: 2,
+        shelterBarriers: 3,
+        shelterRoofs: 1,
+      },
+      summary: 'Level 2: Gather floating wood, build an elevated shelter, and block rising floodwaters.',
     },
   },
   defaultDifficulty: 'hard',

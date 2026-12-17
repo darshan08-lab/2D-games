@@ -319,6 +319,7 @@ export class GatheringSystem {
 
     this.events?.emit('resource:gathered', {
       nodeId: node.id,
+      nodeTags: node.tags ? [...node.tags] : [],
       yielded: added,
       resources: { ...this.inventory.resources },
     });

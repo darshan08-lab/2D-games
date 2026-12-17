@@ -15,6 +15,7 @@ import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { VirtualJoystick } from '../src/systems/VirtualJoystick.js';
 import { WildernessWorld } from '../src/world/WildernessWorld.js';
 import { CampsiteWorld } from '../src/world/CampsiteWorld.js';
+import { FloodedForestWorld } from '../src/world/FloodedForestWorld.js';
 import { InventorySystem } from '../src/systems/InventorySystem.js';
 import { LevelSystem } from '../src/systems/LevelSystem.js';
 import { GatheringSystem } from '../src/systems/GatheringSystem.js';
@@ -2435,7 +2436,7 @@ test('Phase 16: CampsiteWorld & Level 1 The Abandoned Campsite full playable pro
   assert.equal(game.scenes.currentName, 'title');
 
   const title = game.scenes.currentScene;
-  assert.equal(title.levelRects.length, 2);
+  assert.equal(title.levelRects.length, 3);
   // Click LVL 1: CAMPSITE pill & ENTER SHELTER
   const lvl1Btn = title.levelRects[1];
   listeners.pointerdown?.({
@@ -2560,6 +2561,187 @@ test('Phase 16: CampsiteWorld & Level 1 The Abandoned Campsite full playable pro
   const finalStatus = scene.levelSystem.getStatus(scene.construction.placedPieces, scene.storm.phase);
   assert.equal(finalStatus.allComplete, true);
   assert.equal(finalStatus.completedCount, 4);
+
+  game.destroy();
+});
+
+test('Phase 17: FloodedForestWorld, rising water progression, floating wood, elevated shelter sealing, and Level 2 completion', () => {
+  // 1. Standalone FloodedForestWorld verification
+  const world = new FloodedForestWorld({ width: 2400, height: 1700 });
+  const em = new EntityManager();
+  const built = world.populate(em);
+  assert.equal(built.shelterBounds, null);
+  assert.ok(built.highGroundBounds);
+  assert.ok(built.floatingWoodNodes.length >= 8);
+  assert.equal(world.ponds.length, 3);
+  assert.equal(world.getZoneAt(1196, 880), 'Elevated Clearing');
+  assert.equal(world.getZoneAt(660, 460), 'North Backwater');
+
+  // 2. Full TitleScene -> LVL 2: FLOODED -> Floating Wood -> Elevated Shelter -> Water Surge -> Completion
+  const ctx = createMockCanvasContext();
+  const listeners = {};
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    removeEventListener: () => {},
+    setPointerCapture: () => {},
+    releasePointerCapture: () => {},
+    focus: () => {},
+  };
+
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.start();
+  nowMs += 16;
+  game.loop.step(nowMs);
+  assert.equal(game.scenes.currentName, 'title');
+
+  const title = game.scenes.currentScene;
+  const lvl2Btn = title.levelRects[2];
+  assert.equal(lvl2Btn.id, 'flooded_forest');
+  listeners.pointerdown?.({
+    clientX: lvl2Btn.x + 10,
+    clientY: lvl2Btn.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  assert.equal(title.selectedLevel, 'flooded_forest');
+
+  listeners.pointerdown?.({
+    clientX: title.buttonRect.x + 10,
+    clientY: title.buttonRect.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'shelter');
+
+  const scene = game.scenes.currentScene;
+  assert.equal(scene.levelId, 'flooded_forest');
+  assert.equal(scene.stormPhysics.floodSurgeMode, true);
+  assert.ok(scene.stormPhysics.floodLevel >= 0.14);
+  assert.equal(scene.weather.targetCondition.id, 'heavy_rain');
+
+  // Gather 4 Floating Driftwood piles via KeyE (no axe required)
+  const floatNodes = scene.entities.queryByTag('floating_wood');
+  assert.ok(floatNodes.length >= 4);
+  for (let i = 0; i < 4; i += 1) {
+    const fn = floatNodes[i];
+    scene.player.x = fn.x - 16;
+    scene.player.y = fn.y;
+    nowMs += 16;
+    game.loop.step(nowMs);
+    game.input.pressKey('KeyE');
+    nowMs += 16;
+    game.loop.step(nowMs);
+    game.input.releaseKey('KeyE');
+    for (let j = 0; j < 14; j += 1) {
+      nowMs += 45;
+      game.loop.step(nowMs);
+    }
+    assert.equal(fn.depleted, true);
+  }
+  assert.equal(scene.levelSystem.collectedTotals.floatingWood, 4);
+
+  // Add forest wood, stone & leaves + craft planks, then build elevated sealed shelter (2 foundations + 3 walls + 1 roof)
+  scene.inventory.addResource('wood', 10);
+  scene.inventory.addResource('stone', 4);
+  scene.inventory.addResource('leaves', 6);
+  const craftCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+  };
+  scene.crafting.craft('wooden_planks', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+
+  const cellA = scene.construction.snapToGrid(1140, 880);
+  const cellB = { gridX: cellA.gridX + 1, gridY: cellA.gridY };
+  const buildCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+    structural: scene.structural,
+    worldBounds: scene.worldBounds,
+  };
+  scene.player.x = 1196;
+  scene.player.y = 785;
+  assert.equal(scene.construction.placePiece('wooden_foundation', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_foundation', cellB.gridX, cellB.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellA.gridX, cellA.gridY, 270, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellB.gridX, cellB.gridY, 90, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('roof_panel', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+
+  // Verify rising water-level progression keeps sealed interior dry while outer flood basin rises
+  const initialFlood = scene.stormPhysics.floodLevel;
+  for (let i = 0; i < 40; i += 1) {
+    nowMs += 50;
+    game.loop.step(nowMs);
+  }
+  assert.ok(scene.stormPhysics.floodLevel > initialFlood);
+  const roof = scene.construction.placedPieces.find((p) => p.pieceId === 'roof_panel');
+  assert.equal(scene.stormPhysics.getFloodDepthAt(roof.x, roof.y, scene.construction.placedPieces), 0);
+  assert.ok(scene.stormPhysics.getFloodDepthAt(660, 460, scene.construction.placedPieces) > 0.15);
+
+  // Finish storm countdown while inside elevated shelter -> Level 2 Complete!
+  scene.player.x = roof.x;
+  scene.player.y = roof.y;
+  scene.storm.remainingSeconds = 0.1;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'active');
+
+  scene.storm.stormRemainingSeconds = 0.1;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'ended');
+
+  const lvl2Status = scene.levelSystem.getStatus(
+    scene.construction.placedPieces,
+    scene.storm.phase,
+    scene.stormPhysics
+  );
+  assert.equal(lvl2Status.completedCount, 4);
+  assert.equal(lvl2Status.allComplete, true);
 
   game.destroy();
 });

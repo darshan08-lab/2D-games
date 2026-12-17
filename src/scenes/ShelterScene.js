@@ -3,6 +3,7 @@ import { EntityManager } from '../systems/EntityManager.js';
 import { Survivor } from '../entities/Survivor.js';
 import { WildernessWorld } from '../world/WildernessWorld.js';
 import { CampsiteWorld } from '../world/CampsiteWorld.js';
+import { FloodedForestWorld } from '../world/FloodedForestWorld.js';
 import { InventorySystem } from '../systems/InventorySystem.js';
 import { GatheringSystem } from '../systems/GatheringSystem.js';
 import { CraftingSystem } from '../systems/CraftingSystem.js';
@@ -149,16 +150,18 @@ export class ShelterScene extends BaseScene {
     );
 
     const isCampsite = this.levelId === 'abandoned_campsite';
+    const isFlooded = this.levelId === 'flooded_forest';
+    const hasLevelConfig = isCampsite || isFlooded;
     const diffPrepScale =
       diffId === 'easy' ? 1.25 : diffId === 'normal' ? 1.0 : 0.85;
     const prepDur =
       params?.preparationDuration ??
-      (isCampsite && this.levelConfig?.preparationDuration
+      (hasLevelConfig && this.levelConfig?.preparationDuration
         ? Math.round(this.levelConfig.preparationDuration * diffPrepScale)
         : this.difficulty.preparationDuration);
     const stormDur =
       params?.stormDuration ??
-      (isCampsite && this.levelConfig?.stormDuration
+      (hasLevelConfig && this.levelConfig?.stormDuration
         ? this.levelConfig.stormDuration
         : this.difficulty.stormDuration);
 
@@ -173,29 +176,39 @@ export class ShelterScene extends BaseScene {
       mobileMode: this._isMobileViewport(context),
     });
     this._weatherManualMode = false;
-    this.weather.setCondition(this.storm.getTargetWeatherCondition(), true);
+    this.weather.setCondition(
+      isFlooded ? 'heavy_rain' : this.storm.getTargetWeatherCondition(),
+      true
+    );
     this.survival = new SurvivalSystem(this.inventory, context.events, {
       difficulty: this.difficulty,
       survivalConfig: context.config.survival,
     });
 
-    this._stormGustTimer = 22;
+    this._stormGustTimer = isFlooded ? 16 : 22;
     this._lightningTimer = 7;
 
     this.world = isCampsite
       ? new CampsiteWorld(worldBounds)
-      : new WildernessWorld(worldBounds);
+      : isFlooded
+        ? new FloodedForestWorld(worldBounds)
+        : new WildernessWorld(worldBounds);
     const built = this.world.populate(this.entities);
     this.colliders = built.colliders;
     this.shelterBounds = built.shelterBounds;
     this.supplyCaches = built.supplyCaches ?? [];
 
-    if (isCampsite) {
+    if (hasLevelConfig) {
       this.levelSystem = new LevelSystem(this.levelConfig, context.events);
       if (context.events) {
         this._eventUnsubs.push(
           context.events.on('inventory:resourceAdded', ({ type, amount }) => {
             this.levelSystem?.recordResource(type, amount);
+          }),
+          context.events.on('resource:gathered', ({ nodeTags }) => {
+            if (nodeTags?.includes('floating_wood')) {
+              this.levelSystem?.recordFloatingWood(1);
+            }
           }),
           context.events.on('level:supplyCollected', ({ supplyId }) => {
             this.levelSystem?.recordSupply(supplyId);
@@ -208,6 +221,8 @@ export class ShelterScene extends BaseScene {
 
     this.stormPhysics = new StormPhysicsSystem(this.structural, context.events, {
       intensityMultiplier: this.difficulty.stormIntensityMultiplier,
+      floodSurgeMode: isFlooded,
+      floodRateMultiplier: isFlooded ? 1.2 : 1,
     });
     this.stormPhysics.initEnvironment(built.ponds, this.world.mudZones);
 
@@ -247,6 +262,8 @@ export class ShelterScene extends BaseScene {
       this._showToast('Saved Game Loaded!');
     } else if (isCampsite) {
       this._showToast('Level 1: Gather wood/stone/leaves, find supplies & build shelter!');
+    } else if (isFlooded) {
+      this._showToast('Level 2: Collect floating wood, build elevated shelter & avoid deep water!');
     }
     context.camera.centerOn(this.player.x, this.player.y);
     this.construction.aimInFrontOfPlayer(this.player);
@@ -703,7 +720,14 @@ export class ShelterScene extends BaseScene {
       const useMobile = quality === 'mobile' || this._isMobileViewport(context);
       this.weather.setMobileMode(useMobile);
       if (!this._weatherManualMode && this.storm) {
-        this.weather.setCondition(this.storm.getTargetWeatherCondition());
+        const targetCond = this.storm.getTargetWeatherCondition();
+        const levelCond =
+          this.levelId === 'flooded_forest' &&
+          this.storm.phase === 'preparation' &&
+          (targetCond === 'sunny' || targetCond === 'cloudy' || targetCond === 'light_rain')
+            ? 'heavy_rain'
+            : targetCond;
+        this.weather.setCondition(levelCond);
       }
       this.weather.update(dt, simContext);
     }
@@ -738,10 +762,24 @@ export class ShelterScene extends BaseScene {
     }
     this.gathering?.update(dt, simContext);
 
+    if (this.levelId === 'flooded_forest' && this.stormPhysics && this.player && this.survival?.isAlive) {
+      const depthHere = this.stormPhysics.getFloodDepthAt(
+        this.player.x,
+        this.player.y,
+        this.construction?.placedPieces ?? []
+      );
+      if (depthHere >= 0.58) {
+        this.survival.applyDamage(1.5 * depthHere * dt, 'Floodwater Exposure', {
+          player: this.player,
+        });
+      }
+    }
+
     if (this.levelSystem) {
       const levelStatus = this.levelSystem.getStatus(
         this.construction?.placedPieces ?? [],
-        this.storm?.phase ?? 'preparation'
+        this.storm?.phase ?? 'preparation',
+        this.stormPhysics
       );
       if (levelStatus.newlyCompleted.length > 0 && this.storm?.phase !== 'ended') {
         const doneObj = levelStatus.newlyCompleted[0];
@@ -2190,6 +2228,7 @@ export class ShelterScene extends BaseScene {
 
       const buildings = [
         { rect: this.world.shelterBounds, color: '#4f7396' },
+        { rect: this.world.highGroundBounds, color: 'rgba(92, 126, 94, 0.5)' },
         { rect: this.world.buildSiteBounds, color: '#3b6b54' },
         { rect: this.world.rangerCabinBounds, color: '#705540' },
         { rect: this.world.fuelGarageBounds, color: '#586e85' },
@@ -2301,9 +2340,13 @@ export class ShelterScene extends BaseScene {
   _renderLevelObjectivesCard(ctx, x, y, width, palette) {
     const status = this.levelSystem.getStatus(
       this.construction?.placedPieces ?? [],
-      this.storm?.phase ?? 'preparation'
+      this.storm?.phase ?? 'preparation',
+      this.stormPhysics
     );
-    const cardH = 30 + status.objectives.length * 30;
+    const isFlooded = this.levelId === 'flooded_forest';
+    const waterStage = isFlooded && this.stormPhysics ? this.stormPhysics.getWaterLevelStage() : null;
+    const extraH = waterStage ? 26 : 0;
+    const cardH = 30 + status.objectives.length * 30 + extraH;
 
     ctx.fillStyle = 'rgba(8, 14, 22, 0.86)';
     ctx.strokeStyle = status.allComplete ? palette.success : 'rgba(246, 179, 82, 0.45)';
@@ -2313,17 +2356,35 @@ export class ShelterScene extends BaseScene {
     ctx.fill();
     ctx.stroke();
 
+    const lvlTag = isFlooded ? 'LVL 2' : 'LVL 1';
     ctx.fillStyle = palette.warmLantern;
     ctx.font = '700 10.5px Consolas, monospace';
     ctx.fillText(
-      `LVL 1 OBJECTIVES (${status.completedCount}/${status.totalCount})`,
+      `${lvlTag} OBJECTIVES (${status.completedCount}/${status.totalCount})`,
       x + 10,
       y + 18,
       width - 16
     );
 
+    let objStartY = y + 36;
+    if (waterStage) {
+      ctx.fillStyle = waterStage.pct >= 65 ? palette.danger : palette.accentCyan;
+      ctx.font = '700 10px Consolas, monospace';
+      ctx.fillText(
+        `WATER: ${waterStage.depthMeters.toFixed(2)}m (${waterStage.label})`,
+        x + 10,
+        y + 34,
+        width - 18
+      );
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.fillRect(x + 10, y + 40, width - 20, 5);
+      ctx.fillStyle = waterStage.pct >= 65 ? palette.danger : palette.accentCyan;
+      ctx.fillRect(x + 10, y + 40, Math.max(2, ((width - 20) * waterStage.pct) / 100), 5);
+      objStartY += extraH;
+    }
+
     status.objectives.forEach((obj, idx) => {
-      const oy = y + 36 + idx * 30;
+      const oy = objStartY + idx * 30;
       ctx.fillStyle = obj.done ? palette.success : palette.textPrimary;
       ctx.font = '600 10.5px "Segoe UI", system-ui, sans-serif';
       ctx.fillText(`${obj.done ? '[✓]' : '[ ]'} ${obj.label}`, x + 10, oy, width - 18);
@@ -2650,9 +2711,12 @@ export class ShelterScene extends BaseScene {
     const levelStatus = this.levelSystem
       ? this.levelSystem.getStatus(
           this.construction?.placedPieces ?? [],
-          this.storm?.phase ?? 'ended'
+          this.storm?.phase ?? 'ended',
+          this.stormPhysics
         )
       : null;
+    const isFlooded = this.levelId === 'flooded_forest';
+    const lvlShort = isFlooded ? 'LEVEL 2' : 'LEVEL 1';
     const panelW = Math.min(480, w - 28);
     const panelH = levelStatus ? 410 : 330;
     const px = w / 2 - panelW / 2;
@@ -2676,7 +2740,7 @@ export class ShelterScene extends BaseScene {
     ctx.font = '700 12px Consolas, monospace';
     ctx.fillText(
       levelStatus
-        ? `${this.levelConfig?.title?.toUpperCase() ?? 'LEVEL 1'} • ${levelStatus.allComplete ? 'FULL CLEAR' : `${levelStatus.completedCount}/${levelStatus.totalCount} OBJECTIVES`}`
+        ? `${this.levelConfig?.title?.toUpperCase() ?? lvlShort} • ${levelStatus.allComplete ? 'FULL CLEAR' : `${levelStatus.completedCount}/${levelStatus.totalCount} OBJECTIVES`}`
         : `${this.difficulty?.label ?? 'HARD'} DIFFICULTY CLEARED`,
       w / 2,
       py + 32,
@@ -2686,16 +2750,20 @@ export class ShelterScene extends BaseScene {
     ctx.fillStyle = palette.textPrimary;
     ctx.font = '700 28px "Segoe UI", system-ui, sans-serif';
     ctx.fillText(
-      levelStatus ? 'LEVEL 1 COMPLETE!' : 'STORM SURVIVED!',
+      levelStatus ? `${lvlShort} COMPLETE!` : 'STORM SURVIVED!',
       w / 2,
       py + 66,
       panelW - 32
     );
 
+    const peakDepth =
+      isFlooded && this.stormPhysics
+        ? `   |   Peak Flood: ${(0.12 + this.stormPhysics.peakFloodLevel * 1.28).toFixed(2)}m`
+        : '';
     ctx.fillStyle = palette.textMuted;
     ctx.font = '500 13px Consolas, monospace';
     ctx.fillText(
-      `Health: ${Math.round(this.survival?.health ?? 100)}%   |   Shelter: ${summary?.totalPieces ?? 0} pcs (${summary?.averageHealthPct ?? 100}% HP)`,
+      `Health: ${Math.round(this.survival?.health ?? 100)}%   |   Shelter: ${summary?.totalPieces ?? 0} pcs (${summary?.averageHealthPct ?? 100}% HP)${peakDepth}`,
       w / 2,
       py + 100,
       panelW - 32
@@ -2733,7 +2801,7 @@ export class ShelterScene extends BaseScene {
     this._renderMiniActionPill(
       ctx,
       secondary,
-      levelStatus ? 'REPLAY LEVEL 1 [ENTER]' : 'PLAY AGAIN [ENTER]',
+      levelStatus ? `REPLAY ${lvlShort} [ENTER]` : 'PLAY AGAIN [ENTER]',
       palette.accentCyan,
       pointer?.inside && this._hitRect(pointer.x, pointer.y, secondary)
     );

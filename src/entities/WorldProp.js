@@ -999,3 +999,84 @@ export class AbandonedSupplyProp extends Entity {
     ctx.restore();
   }
 }
+
+/**
+ * Storm-drifted floating driftwood & plank bundle found along flooded channels.
+ * Can be scooped by hand with [E] / click / ACT without requiring an axe.
+ */
+export class FloatingWoodProp extends Entity {
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {object} [options]
+   */
+  constructor(x, y, options = {}) {
+    super({
+      x,
+      y,
+      width: 46,
+      height: 28,
+      zIndex: 4,
+      tags: ['floating_wood', 'resource'],
+    });
+    this.anchorX = x;
+    this.anchorY = y;
+    this.bobPhase = (x * 0.031 + y * 0.019) % (Math.PI * 2);
+    this.rotation = options.rotation ?? ((x % 7) - 3) * 0.14;
+
+    applyResourceNodeMixin(this, {
+      resourceLabel: options.label ?? 'Floating Driftwood',
+      requiredTool: null,
+      gatherAction: 'forage',
+      gatherDuration: 0.42,
+      interactRadius: 28,
+      yields: options.yields ?? { wood: 3, wooden_planks: 1 },
+      burstColor: '#deb07a',
+      respawnDuration: 22,
+    });
+  }
+
+  getRenderBounds() {
+    return { x: this.x - 32, y: this.y - 32, width: 64, height: 64 };
+  }
+
+  update(dt) {
+    this.bobPhase += dt * 2.3;
+    this.x = this.anchorX + Math.sin(this.bobPhase * 0.7) * 5;
+    this.y = this.anchorY + Math.cos(this.bobPhase) * 3;
+  }
+
+  render(ctx) {
+    if (this.depleted) return;
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.rotate(this.rotation + Math.sin(this.bobPhase * 0.8) * 0.06);
+
+    const ripple = 0.25 + (Math.sin(this.bobPhase * 1.6) + 1) * 0.14;
+    ctx.strokeStyle = `rgba(110, 198, 255, ${ripple.toFixed(2)})`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(0, 1, 24, 13, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = '#6f4c2f';
+    ctx.strokeStyle = '#a3774e';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(-18, -7, 36, 8, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#5c3f26';
+    ctx.beginPath();
+    ctx.roundRect(-15, 1, 32, 7, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#d4c391';
+    ctx.fillRect(-5, -8, 3, 17);
+    ctx.fillRect(6, -8, 3, 17);
+
+    ctx.restore();
+  }
+}

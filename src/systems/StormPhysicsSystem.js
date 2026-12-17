@@ -15,8 +15,11 @@ export class StormPhysicsSystem {
     this.structural = structural;
     this.events = events;
     this.intensityMultiplier = options.intensityMultiplier ?? 1;
+    this.floodSurgeMode = Boolean(options.floodSurgeMode);
+    this.floodRateMultiplier = options.floodRateMultiplier ?? 1;
 
-    this.floodLevel = 0; // Global surface flood intensity [0..1]
+    this.floodLevel = this.floodSurgeMode ? 0.14 : 0; // Global surface flood intensity [0..1]
+    this.peakFloodLevel = this.floodLevel;
     this.floodPools = []; // { x, y, rx, ry, level, isShelterInterior }
     this.activeLeaks = []; // { x, y, intensity, piece }
     this.fallingHazards = []; // { x, y, z, vz, radius, kind, warnTimer, impacted, life }
@@ -36,26 +39,28 @@ export class StormPhysicsSystem {
     this.activeLeaks = [];
     this.fallingHazards = [];
     this.leakDrops = [];
-    this.floodLevel = 0;
+    this.floodLevel = this.floodSurgeMode ? 0.14 : 0;
+    this.peakFloodLevel = this.floodLevel;
 
     for (const p of ponds) {
       this.floodPools.push({
         x: p.x,
         y: p.y,
-        rx: p.rx + 48,
-        ry: p.ry + 40,
-        level: 0,
+        rx: p.rx + (this.floodSurgeMode ? 84 : 48),
+        ry: p.ry + (this.floodSurgeMode ? 68 : 40),
+        level: this.floodLevel,
         kind: 'pond_overflow',
       });
     }
 
-    for (const m of mudZones.slice(0, 4)) {
+    const mudList = this.floodSurgeMode ? mudZones : mudZones.slice(0, 4);
+    for (const m of mudList) {
       this.floodPools.push({
         x: m.x,
         y: m.y,
-        rx: m.rx * 0.65,
-        ry: m.ry * 0.65,
-        level: 0,
+        rx: m.rx * (this.floodSurgeMode ? 0.92 : 0.65),
+        ry: m.ry * (this.floodSurgeMode ? 0.92 : 0.65),
+        level: this.floodLevel,
         kind: 'mud_basin',
       });
     }
@@ -134,12 +139,16 @@ export class StormPhysicsSystem {
     const rainIntensity = weather?.current?.rainIntensity ?? 0;
     const baseStormDps = (weather?.current?.stormDps ?? 0) * this.intensityMultiplier;
 
-    // 1. Update flooding levels
+    // 1. Update flooding levels (continuous water-level progression under rain)
+    const minFlood = this.floodSurgeMode ? 0.14 : 0;
+    const rainThreshold = this.floodSurgeMode ? 0.32 : 0.75;
+    const riseBase = this.floodSurgeMode ? 0.032 : 0.045;
     const floodDelta =
-      rainIntensity >= 0.75
-        ? (rainIntensity - 0.5) * 0.045 * safeDt
-        : -0.025 * safeDt;
-    this.floodLevel = Math.max(0, Math.min(1, this.floodLevel + floodDelta));
+      rainIntensity >= rainThreshold
+        ? (rainIntensity - (this.floodSurgeMode ? 0.18 : 0.5)) * riseBase * this.floodRateMultiplier * safeDt
+        : -0.02 * safeDt;
+    this.floodLevel = Math.max(minFlood, Math.min(1, this.floodLevel + floodDelta));
+    this.peakFloodLevel = Math.max(this.peakFloodLevel, this.floodLevel);
 
     for (const pool of this.floodPools) {
       pool.level = this.floodLevel;
@@ -232,6 +241,62 @@ export class StormPhysicsSystem {
     this.fallingHazards.push(hazard);
     this.events?.emit('storm:hazardIncoming', hazard);
     return hazard;
+  }
+
+  /**
+   * Returns current flood-water stage & simulated depth for UI readouts.
+   */
+  getWaterLevelStage() {
+    const pct = Math.round(this.floodLevel * 100);
+    const depthMeters = +(0.12 + this.floodLevel * 1.28).toFixed(2);
+    let label = 'LOW WATER';
+    if (this.floodLevel >= 0.75) label = 'SURGE PEAK';
+    else if (this.floodLevel >= 0.5) label = 'FLASH FLOOD';
+    else if (this.floodLevel >= 0.25) label = 'RISING RUNOFF';
+    return { pct, depthMeters, label };
+  }
+
+  /**
+   * Evaluates whether constructed foundations, barriers, and intact roofs seal out rising floodwater.
+   * @param {Array<import('../entities/ShelterPiece.js').ShelterPiece>} [placedPieces=[]]
+   */
+  evaluateFloodProtection(placedPieces = []) {
+    const active = placedPieces.filter((p) => p && !p.destroyed);
+    const foundations = active.filter((p) => p.pieceId === 'wooden_foundation');
+    const roofs = active.filter((p) => p.pieceId === 'roof_panel');
+    const barriers = active.filter(
+      (p) => p.pieceId === 'wooden_wall' || p.pieceId === 'wooden_door'
+    );
+
+    const roofCells = new Set(roofs.map((r) => `${r.gridX}:${r.gridY}`));
+    const leakingCells = new Set(
+      roofs.filter((r) => r.isLeaking).map((r) => `${r.gridX}:${r.gridY}`)
+    );
+
+    let elevatedDryCells = 0;
+    for (const f of foundations) {
+      const key = `${f.gridX}:${f.gridY}`;
+      if (roofCells.has(key) && !leakingCells.has(key)) {
+        elevatedDryCells += 1;
+      }
+    }
+
+    const isElevated = foundations.length >= 2 && roofs.length >= 1;
+    const isSealed = isElevated && barriers.length >= 3 && leakingCells.size === 0;
+    const waterIntruding =
+      this.floodLevel >= 0.45 &&
+      (!isSealed || leakingCells.size > 0);
+
+    return {
+      foundations: foundations.length,
+      barriers: barriers.length,
+      roofs: roofs.length,
+      elevatedDryCells,
+      leakingRoofs: leakingCells.size,
+      isElevated,
+      isSealed,
+      waterIntruding,
+    };
   }
 
   /**
