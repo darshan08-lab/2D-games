@@ -114,7 +114,8 @@ export class LevelSystem {
           roofs >= this.targets.shelterRoofs
         : this.id === 'mountain_blizzard' ||
             this.id === 'desert_sandstorm' ||
-            this.id === 'coastal_hurricane'
+            this.id === 'coastal_hurricane' ||
+            this.id === 'lightning_valley'
           ? foundations >= this.targets.foundations &&
             barriers >= this.targets.shelterBarriers &&
             roofs >= this.targets.shelterRoofs &&
@@ -146,7 +147,50 @@ export class LevelSystem {
 
     let objectives;
 
-    if (this.id === 'coastal_hurricane') {
+    if (this.id === 'lightning_valley') {
+      const matDone =
+        this.collectedTotals.wood >= this.targets.wood &&
+        this.collectedTotals.stone >= this.targets.stone &&
+        this.collectedTotals.leaves >= this.targets.leaves;
+      const anchorDone =
+        shelter.foundations >= this.targets.foundations &&
+        shelter.supports >= this.targets.shelterSupports;
+      const enclosureDone =
+        shelter.barriers >= this.targets.shelterBarriers &&
+        shelter.roofs >= this.targets.shelterRoofs;
+      const valleyDone = stormDone && shelter.complete && (survival?.isAlive ?? true);
+
+      objectives = [
+        {
+          key: 'valley_gather',
+          label: 'Gather Wood, Stone & Leaves',
+          progress: `W ${Math.min(this.collectedTotals.wood, this.targets.wood)}/${this.targets.wood}  S ${Math.min(this.collectedTotals.stone, this.targets.stone)}/${this.targets.stone}  L ${Math.min(this.collectedTotals.leaves, this.targets.leaves)}/${this.targets.leaves}`,
+          done: matDone,
+        },
+        {
+          key: 'grounded_anchor',
+          label: 'Build Grounded Foundation',
+          progress: `Fnd ${Math.min(shelter.foundations, this.targets.foundations)}/${this.targets.foundations}  Supports ${Math.min(shelter.supports, this.targets.shelterSupports)}/${this.targets.shelterSupports}`,
+          done: anchorDone,
+        },
+        {
+          key: 'valley_enclose',
+          label: 'Enclose & Roof Shelter',
+          progress: `Walls ${Math.min(shelter.barriers, this.targets.shelterBarriers)}/${this.targets.shelterBarriers}  Roof ${Math.min(shelter.roofs, this.targets.shelterRoofs)}/${this.targets.shelterRoofs}`,
+          done: enclosureDone,
+        },
+        {
+          key: 'lightning_survive',
+          label: 'Survive Lightning Storm',
+          progress: valleyDone
+            ? 'Survived!'
+            : stormPhase === 'active'
+              ? 'Strikes Active'
+              : 'Prepare',
+          done: valleyDone,
+        },
+      ];
+    } else if (this.id === 'coastal_hurricane') {
       const salvageCount = this.lootedSupplyIds.length;
       const salvageDone = salvageCount >= this.targets.houseSalvage;
       const matDone =

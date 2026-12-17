@@ -19,6 +19,7 @@ import { FloodedForestWorld } from '../src/world/FloodedForestWorld.js';
 import { BlizzardWorld } from '../src/world/BlizzardWorld.js';
 import { DesertWorld } from '../src/world/DesertWorld.js';
 import { CoastalWorld } from '../src/world/CoastalWorld.js';
+import { LightningValleyWorld } from '../src/world/LightningValleyWorld.js';
 import { InventorySystem } from '../src/systems/InventorySystem.js';
 import { LevelSystem } from '../src/systems/LevelSystem.js';
 import { GatheringSystem } from '../src/systems/GatheringSystem.js';
@@ -2439,7 +2440,7 @@ test('Phase 16: CampsiteWorld & Level 1 The Abandoned Campsite full playable pro
   assert.equal(game.scenes.currentName, 'title');
 
   const title = game.scenes.currentScene;
-  assert.equal(title.levelRects.length, 6);
+  assert.equal(title.levelRects.length, 7);
   // Click LVL 1: CAMPSITE pill & ENTER SHELTER
   const lvl1Btn = title.levelRects[1];
   listeners.pointerdown?.({
@@ -3331,6 +3332,187 @@ test('Phase 20: CoastalWorld, hurricane wind intensity, sea surge, flying debris
   );
   assert.equal(lvl5Status.completedCount, 4);
   assert.equal(lvl5Status.allComplete, true);
+
+  game.destroy();
+});
+
+test('Phase 21: LightningValleyWorld, telegraphed strike zones, grounded shelter protection, and Level 6 completion', () => {
+  // 1. Standalone LightningValleyWorld check (rocky valley, isolated trees, strike zones)
+  const world = new LightningValleyWorld({ width: 2400, height: 1700 });
+  const em = new EntityManager();
+  const built = world.populate(em);
+  assert.equal(built.shelterBounds, null);
+  assert.equal(built.strikeZones.length, 5);
+  assert.ok(em.queryByTag('rock').length >= 30);
+  const trees = em.queryByTag('tree');
+  assert.ok(trees.length >= 15 && trees.length <= 32); // isolated trees (limited wood)
+  assert.equal(world.getZoneAt(840, 520), 'Danger: North Slate Crag');
+  assert.equal(world.getZoneAt(1196, 880), 'Grounded Shelter Site');
+
+  // 2. Full TitleScene -> LVL 6: LIGHTNING -> Strike Warning Zone -> Exposed Shock vs Grounded Shelter -> Completion
+  const ctx = createMockCanvasContext();
+  const listeners = {};
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    removeEventListener: () => {},
+    setPointerCapture: () => {},
+    releasePointerCapture: () => {},
+    focus: () => {},
+  };
+
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+
+  game.start();
+  nowMs += 16;
+  game.loop.step(nowMs);
+  assert.equal(game.scenes.currentName, 'title');
+
+  const title = game.scenes.currentScene;
+  const lvl6Btn = title.levelRects[6];
+  assert.equal(lvl6Btn.id, 'lightning_valley');
+  listeners.pointerdown?.({
+    clientX: lvl6Btn.x + 10,
+    clientY: lvl6Btn.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  assert.equal(title.selectedLevel, 'lightning_valley');
+
+  listeners.pointerdown?.({
+    clientX: title.buttonRect.x + 10,
+    clientY: title.buttonRect.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'shelter');
+
+  const scene = game.scenes.currentScene;
+  assert.equal(scene.levelId, 'lightning_valley');
+  assert.equal(scene.stormPhysics.lightningMode, true);
+
+  // Exposed player inside lightning warning zone gets shocked when bolt hits
+  scene.player.x = 500;
+  scene.player.y = 500;
+  const hpBeforeShock = scene.survival.health;
+  const strike = scene.stormPhysics.spawnLightningStrike(scene.player.x, scene.player.y, 0.25, 68);
+  assert.equal(strike.struck, false);
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(strike.struck, true);
+  assert.ok(scene.survival.health < hpBeforeShock);
+
+  // Gather metal-free wood, stone & leaves and build grounded shelter (2 fnd + 3 walls + 1 roof + 2 supports)
+  scene.inventory.addResource('wood', 22);
+  scene.inventory.addResource('stone', 8);
+  scene.inventory.addResource('leaves', 6);
+  scene.inventory.addResource('fiber', 6);
+
+  const craftCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+  };
+  scene.crafting.craft('rope', craftCtx);
+  scene.crafting.craft('rope', craftCtx);
+  for (let i = 0; i < 6; i += 1) {
+    scene.crafting.craft('wooden_planks', craftCtx);
+  }
+
+  const cellA = scene.construction.snapToGrid(1140, 880);
+  const cellB = { gridX: cellA.gridX + 1, gridY: cellA.gridY };
+  const buildCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+    structural: scene.structural,
+    worldBounds: scene.worldBounds,
+  };
+  scene.player.x = 1196;
+  scene.player.y = 785;
+  assert.equal(scene.construction.placePiece('wooden_foundation', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_foundation', cellB.gridX, cellB.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellA.gridX, cellA.gridY, 270, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellB.gridX, cellB.gridY, 90, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('roof_panel', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('reinforcement_support', cellA.gridX, cellA.gridY, 180, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('reinforcement_support', cellB.gridX, cellB.gridY, 180, buildCtx).ok, true);
+
+  assert.equal(scene.stormPhysics.evaluateGrounding(scene.construction.placedPieces).isGrounded, true);
+
+  // Move inside grounded shelter: direct strike above grounded shelter is safely deflected (0 HP loss)!
+  const roof = scene.construction.placedPieces.find((p) => p.pieceId === 'roof_panel');
+  scene.player.x = roof.x;
+  scene.player.y = roof.y;
+  const hpInsideGrounded = scene.survival.health;
+  const shieldedStrike = scene.stormPhysics.spawnLightningStrike(roof.x, roof.y, 0.2, 68);
+  for (let i = 0; i < 6; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(shieldedStrike.struck, true);
+  assert.ok(scene.survival.health >= hpInsideGrounded);
+
+  // Finish intense thunderstorm -> Level 6 Complete!
+  scene.storm.remainingSeconds = 0.1;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'active');
+
+  scene.storm.stormRemainingSeconds = 0.1;
+  for (let i = 0; i < 8; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'ended');
+
+  const lvl6Status = scene.levelSystem.getStatus(
+    scene.construction.placedPieces,
+    scene.storm.phase,
+    scene.stormPhysics,
+    scene.survival,
+    scene.inventory
+  );
+  assert.equal(lvl6Status.completedCount, 4);
+  assert.equal(lvl6Status.allComplete, true);
 
   game.destroy();
 });

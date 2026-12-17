@@ -11,6 +11,7 @@ const LEVEL_ORDER = [
   'mountain_blizzard',
   'desert_sandstorm',
   'coastal_hurricane',
+  'lightning_valley',
 ];
 
 /**
@@ -294,14 +295,14 @@ export class TitleScene extends BaseScene {
     ctx.font = '400 16px "Segoe UI", system-ui, sans-serif';
     ctx.fillText('Gather. Craft. Build. Survive the tempest.', w / 2, 178, w - 36);
 
-    // Mode / Level selector pills (1 row on desktop, 2 tidy rows on narrow portrait)
+    // Mode / Level selector pills (1 row on wide desktop, 2 tidy rows on narrow viewports)
     const levels = context.config.levels ?? {};
-    const narrow = w < 680;
-    const lvlGap = narrow ? 8 : 12;
-    const cols = narrow ? 3 : LEVEL_ORDER.length;
+    const narrow = w < 960;
+    const lvlGap = narrow ? 6 : 10;
+    const cols = narrow ? 4 : LEVEL_ORDER.length;
     const lvlW = narrow
-      ? Math.min(126, Math.floor((w - 28 - lvlGap * (cols - 1)) / cols))
-      : Math.min(138, Math.floor((w - 32 - lvlGap * (cols - 1)) / cols));
+      ? Math.min(118, Math.floor((w - 24 - lvlGap * (cols - 1)) / cols))
+      : Math.min(128, Math.floor((w - 32 - lvlGap * (cols - 1)) / cols));
     const lvlH = narrow ? 32 : 38;
     const lvlY = narrow ? 204 : 214;
 
@@ -340,7 +341,9 @@ export class TitleScene extends BaseScene {
                 ? '#e6b15c'
                 : id === 'coastal_hurricane'
                   ? '#59a6ff'
-                  : palette.accentCyan;
+                  : id === 'lightning_valley'
+                    ? '#a3d8ff'
+                    : palette.accentCyan;
       ctx.fillStyle = selected
         ? 'rgba(28, 48, 74, 0.96)'
         : hovered
@@ -438,7 +441,9 @@ export class TitleScene extends BaseScene {
                 ? 'LVL 4 '
                 : this._savedRun.levelId === 'coastal_hurricane'
                   ? 'LVL 5 '
-                  : '';
+                  : this._savedRun.levelId === 'lightning_valley'
+                    ? 'LVL 6 '
+                    : '';
       ctx.fillText(`CONTINUE (${lvlLbl}${diffLbl})`, w / 2, cBtn.y + 29);
       nextCtaY += 54;
     } else {

@@ -17,6 +17,7 @@ export class StormPhysicsSystem {
     this.intensityMultiplier = options.intensityMultiplier ?? 1;
     this.floodSurgeMode = Boolean(options.floodSurgeMode);
     this.hurricaneMode = Boolean(options.hurricaneMode);
+    this.lightningMode = Boolean(options.lightningMode);
     this.floodRateMultiplier = options.floodRateMultiplier ?? 1;
 
     this.floodLevel = this.floodSurgeMode || this.hurricaneMode ? 0.14 : 0; // Global surface flood intensity [0..1]
@@ -24,9 +25,11 @@ export class StormPhysicsSystem {
     this.floodPools = []; // { x, y, rx, ry, level, isShelterInterior }
     this.activeLeaks = []; // { x, y, intensity, piece }
     this.fallingHazards = []; // { x, y, z, vz, radius, kind, warnTimer, impacted, life }
+    this.lightningStrikes = []; // { x, y, radius, warnTimer, maxWarn, struck, flashTimer }
     this.leakDrops = []; // Visual drip droplets under leaking roofs
 
     this._hazardSpawnTimer = 5.0;
+    this._lightningStrikeTimer = 3.5;
     this._leakFxTimer = 0;
   }
 
@@ -39,6 +42,7 @@ export class StormPhysicsSystem {
     this.floodPools = [];
     this.activeLeaks = [];
     this.fallingHazards = [];
+    this.lightningStrikes = [];
     this.leakDrops = [];
     this.floodLevel = this.floodSurgeMode || this.hurricaneMode ? 0.14 : 0;
     this.peakFloodLevel = this.floodLevel;
@@ -219,7 +223,50 @@ export class StormPhysicsSystem {
     // 4. Falling environmental objects during strong winds / thunderstorms
     this._updateFallingHazards(safeDt, context);
 
+    // 5. Targeted lightning strikes & ground warning zones (Level 6: The Lightning Valley)
+    if (this.lightningMode) {
+      this._updateLightningStrikes(safeDt, context);
+    }
+
     return { collapsed, leaked: this.activeLeaks.length };
+  }
+
+  /**
+   * Queues a telegraphed lightning strike zone with a ground warning countdown.
+   * @param {number} x
+   * @param {number} y
+   * @param {number} [warnSeconds=1.4]
+   * @param {number} [radius=68]
+   */
+  spawnLightningStrike(x, y, warnSeconds = 1.4, radius = 68) {
+    const strike = {
+      x,
+      y,
+      radius,
+      warnTimer: Math.max(0.1, warnSeconds),
+      maxWarn: Math.max(0.1, warnSeconds),
+      struck: false,
+      flashTimer: 0.9,
+    };
+    this.lightningStrikes.push(strike);
+    this.events?.emit('storm:lightningWarning', strike);
+    return strike;
+  }
+
+  /**
+   * Evaluates whether a built shelter has foundation, walls, roof, and stone-braced grounding supports.
+   * @param {Array<import('../entities/ShelterPiece.js').ShelterPiece>} [placedPieces=[]]
+   */
+  evaluateGrounding(placedPieces = []) {
+    const active = placedPieces.filter((p) => p && !p.destroyed);
+    const foundations = active.filter((p) => p.pieceId === 'wooden_foundation').length;
+    const barriers = active.filter(
+      (p) => p.pieceId === 'wooden_wall' || p.pieceId === 'wooden_door'
+    ).length;
+    const roofs = active.filter((p) => p.pieceId === 'roof_panel').length;
+    const supports = active.filter((p) => p.pieceId === 'reinforcement_support').length;
+    const isGrounded = foundations >= 2 && barriers >= 3 && roofs >= 1 && supports >= 2;
+    return { foundations, barriers, roofs, supports, isGrounded };
   }
 
   /**
@@ -428,6 +475,39 @@ export class StormPhysicsSystem {
       ctx.globalAlpha = 1;
     }
 
+    // 4. Lightning warning zones & electrical discharge bolts
+    for (const st of this.lightningStrikes) {
+      if (!st.struck) {
+        const progress = 1 - st.warnTimer / Math.max(0.01, st.maxWarn);
+        ctx.fillStyle = `rgba(110, 198, 255, ${(0.14 + progress * 0.22).toFixed(2)})`;
+        ctx.strokeStyle = `rgba(155, 224, 255, ${(0.45 + progress * 0.5).toFixed(2)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, st.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, Math.max(6, st.radius * progress), 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        const alpha = Math.max(0, st.flashTimer / 0.9);
+        ctx.strokeStyle = `rgba(210, 240, 255, ${alpha.toFixed(2)})`;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(st.x + 12, st.y - 220);
+        ctx.lineTo(st.x - 10, st.y - 120);
+        ctx.lineTo(st.x + 8, st.y - 55);
+        ctx.lineTo(st.x, st.y);
+        ctx.stroke();
+
+        ctx.fillStyle = `rgba(165, 224, 255, ${(alpha * 0.35).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, st.radius * 0.72, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     ctx.restore();
   }
 
@@ -540,5 +620,74 @@ export class StormPhysicsSystem {
     }
 
     this.events?.emit('storm:hazardImpacted', h);
+  }
+
+  _updateLightningStrikes(dt, context) {
+    const stormActive = context.storm?.phase === 'active' || (context.weather?.current?.lightningFreq ?? 0) >= 0.15;
+    if (stormActive && context.player) {
+      this._lightningStrikeTimer -= dt * this.intensityMultiplier;
+      if (this._lightningStrikeTimer <= 0) {
+        this._lightningStrikeTimer = context.storm?.phase === 'active' ? 3.2 : 5.6;
+        const strikeZones = context.strikeZones ?? [];
+        let tx = context.player.x + (Math.random() - 0.5) * 220;
+        let ty = context.player.y + (Math.random() - 0.5) * 220;
+        if (strikeZones.length > 0 && Math.random() < 0.45) {
+          const z = strikeZones[Math.floor(Math.random() * strikeZones.length)];
+          tx = z.x + (Math.random() - 0.5) * (z.radius * 0.8);
+          ty = z.y + (Math.random() - 0.5) * (z.radius * 0.8);
+        }
+        this.spawnLightningStrike(tx, ty, 1.4, 68);
+      }
+    }
+
+    const pieces = context.placedPieces ?? [];
+    for (let i = this.lightningStrikes.length - 1; i >= 0; i -= 1) {
+      const st = this.lightningStrikes[i];
+      if (!st.struck) {
+        st.warnTimer -= dt;
+        if (st.warnTimer <= 0) {
+          st.struck = true;
+          this._resolveLightningImpact(st, pieces, context);
+        }
+      } else {
+        st.flashTimer -= dt;
+        if (st.flashTimer <= 0) {
+          this.lightningStrikes.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  _resolveLightningImpact(st, pieces, context) {
+    context.weather?.triggerLightning(0.62);
+    context.camera?.shake(8, 0.28);
+    context.audio?.play('thunder');
+
+    const grounding = this.evaluateGrounding(pieces);
+    const shelteredGrounded = Boolean(context.sheltered && grounding.isGrounded);
+
+    for (const p of pieces) {
+      if (!p || p.destroyed) continue;
+      if (Math.hypot(p.x - st.x, p.y - st.y) <= st.radius + 24) {
+        const groundFactor = p.supportScore >= 1.0 ? 0.45 : 1.0;
+        const dmg = 26 * groundFactor * (1 - p.stormResistance);
+        if (p.takeDamage(dmg)) {
+          this._handlePieceFailure(p, context);
+          this.structural?.recalculate(pieces);
+        }
+      }
+    }
+
+    const player = context.player;
+    if (player && Math.hypot(player.x - st.x, player.y - st.y) <= st.radius + player.radius) {
+      if (shelteredGrounded) {
+        context.showToast?.('Grounded shelter deflected lightning strike!');
+      } else {
+        const shockDmg = (context.sheltered ? 10 : 24) * this.intensityMultiplier;
+        context.survival?.applyDamage(shockDmg, 'Lightning Strike', context);
+      }
+    }
+
+    this.events?.emit('storm:lightningStrike', st);
   }
 }

@@ -3,7 +3,7 @@
  */
 export const GAME_CONFIG = Object.freeze({
   title: 'Storm Shelter',
-  phaseLabel: 'PHASE 20 — LEVEL 5: THE COASTAL HURRICANE',
+  phaseLabel: 'PHASE 21 — LEVEL 6: THE LIGHTNING VALLEY',
   logicalWidth: 1280,
   logicalHeight: 720,
   maxDpr: 2,
@@ -115,6 +115,24 @@ export const GAME_CONFIG = Object.freeze({
         shelterSupports: 2,
       },
       summary: 'Level 5: Salvage coastal houses, avoid the surge shore & build a hurricane-braced shelter!',
+    },
+    lightning_valley: {
+      id: 'lightning_valley',
+      label: 'LVL 6: LIGHTNING',
+      title: 'Level 6: The Lightning Valley',
+      worldBounds: { width: 2400, height: 1700 },
+      preparationDuration: 115,
+      stormDuration: 60,
+      objectives: {
+        wood: 8,
+        stone: 6,
+        leaves: 4,
+        foundations: 2,
+        shelterBarriers: 3,
+        shelterRoofs: 1,
+        shelterSupports: 2,
+      },
+      summary: 'Level 6: Collect metal-free timber & stone, dodge strike zones & build a grounded shelter!',
     },
   },
   defaultDifficulty: 'hard',
