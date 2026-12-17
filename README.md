@@ -4,7 +4,8 @@ A 2D top-down HTML5 Canvas survival and shelter-construction game built with mod
 
 ## Core Features
 
-- **Wilderness World & Resource Gathering**: Explore dense pine/oak forests, rocky outcrops, berry bushes, mudbanks, ponds, and abandoned ruins. Gather **Wood**, **Stone**, **Leaves**, **Berries**, **Plant Fiber**, and **Water** with animated harvesting and tool-tier requirements.
+- **Wilderness World & Level 1 (The Abandoned Campsite)**: Play Open Wilderness survival (`WildernessWorld`) or select **LVL 1: CAMPSITE** (`CampsiteWorld`) from the main menu (`[Tab]` or click) to explore an abandoned campsite surrounded by woods and rocky ridges, collect wood/stone/leaves, search abandoned supply caches, build a basic shelter before the storm hits, and complete all level objectives.
+- **Resource Gathering**: Gather **Wood**, **Stone**, **Leaves**, **Berries**, **Plant Fiber**, and **Water** with animated harvesting and tool-tier requirements.
 - **Crafting & Tool Progression**: Craft a **Wooden Axe**, **Stone Hammer**, **Rope**, **Wooden Planks**, **Campfire**, **Rainwater Collector**, and **Repair Toolkit**. Tools unlock faster harvesting, bonus yields, and structural repair.
 - **Grid Shelter Construction & Structural Durability**: Snap foundations, walls, doors, roofs, and reinforcement supports onto the world grid. Each component tracks health, storm resistance, and support rules—weak or unsupported roofs/walls fail under storm pressure while reinforced shelters keep you safe.
 - **Storm Countdown, Dynamic Weather & Physics**: Race a staged preparation timer across **Easy**, **Normal**, and **Hard** (default) difficulties. Experience smooth transitions from sunny skies through cloudy, light/heavy rain, high winds, and severe thunderstorms with shifting wind vectors, tree sway, roof leaks, rising floodwater, and falling branches.
@@ -71,8 +72,8 @@ node --test tests/systems.test.js
 - `src/config/gameConfig.js` — Difficulty presets, resource definitions, recipes, building pieces, weather & palette config
 - `src/core/` — `Game.js`, `GameLoop.js`, `CanvasScaler.js`
 - `src/scenes/` — `BaseScene.js`, `TitleScene.js`, `ShelterScene.js`
-- `src/world/` — `WildernessWorld.js`
+- `src/world/` — `WildernessWorld.js`, `CampsiteWorld.js`
 - `src/entities/` — `Entity.js`, `Survivor.js`, `WorldProp.js`, `ShelterPiece.js`, `CraftedStructure.js`, `WeatherParticle.js`
-- `src/systems/` — `AudioSystem.js`, `AssetManager.js`, `Camera2D.js`, `CollisionSystem.js`, `ConstructionSystem.js`, `CraftingSystem.js`, `EntityManager.js`, `EventBus.js`, `GatheringSystem.js`, `InputManager.js`, `InventorySystem.js`, `SaveSystem.js`, `SceneManager.js`, `SettingsSystem.js`, `StormPhysicsSystem.js`, `StormSystem.js`, `StructuralSystem.js`, `SurvivalSystem.js`, `VirtualJoystick.js`, `WeatherSystem.js`
+- `src/systems/` — `AudioSystem.js`, `AssetManager.js`, `Camera2D.js`, `CollisionSystem.js`, `ConstructionSystem.js`, `CraftingSystem.js`, `EntityManager.js`, `EventBus.js`, `GatheringSystem.js`, `InputManager.js`, `InventorySystem.js`, `LevelSystem.js`, `SaveSystem.js`, `SceneManager.js`, `SettingsSystem.js`, `StormPhysicsSystem.js`, `StormSystem.js`, `StructuralSystem.js`, `SurvivalSystem.js`, `VirtualJoystick.js`, `WeatherSystem.js`
 - `src/ui/` — `SettingsModal.js`
 - `tests/systems.test.js` — Automated end-to-end systems and integration tests

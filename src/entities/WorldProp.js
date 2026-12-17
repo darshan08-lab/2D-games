@@ -866,3 +866,136 @@ export class BuildingBlock extends Entity {
     ctx.restore();
   }
 }
+
+/**
+ * Interactive abandoned supply cache (crate, ranger pack, or field chest)
+ * yielding starter/emergency materials for level exploration objectives.
+ */
+export class AbandonedSupplyProp extends Entity {
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {object} [options]
+   */
+  constructor(x, y, options = {}) {
+    super({
+      x,
+      y,
+      width: 38,
+      height: 34,
+      zIndex: 10,
+      tags: ['obstacle', 'abandoned_supply', 'supply'],
+    });
+    this.supplyId = options.id ?? `supply:${Math.round(x)}:${Math.round(y)}`;
+    this.label = options.label ?? 'Abandoned Supplies';
+    this.variant = options.variant ?? 'crate'; // 'crate' | 'pack' | 'chest'
+    this.rewards = { ...(options.rewards ?? { wood: 3, stone: 2, leaves: 2 }) };
+    this.looted = Boolean(options.looted);
+    this.interactRadius = 26;
+    this.pulsePhase = (x * 0.02 + y * 0.015) % (Math.PI * 2);
+    this.collider = {
+      type: 'circle',
+      x,
+      y,
+      radius: 15,
+      kind: 'abandoned',
+    };
+  }
+
+  getRenderBounds() {
+    return { x: this.x - 32, y: this.y - 32, width: 64, height: 64 };
+  }
+
+  /**
+   * Grants the cache rewards into inventory once and marks the cache looted.
+   * @param {import('../systems/InventorySystem.js').InventorySystem} inventory
+   * @param {object} [context]
+   */
+  onInteract(_player, context = {}) {
+    const inventory = context.inventory;
+    if (this.looted) {
+      context.showToast?.(`${this.label}: Already searched`);
+      return { ok: false, reason: 'already-looted' };
+    }
+    if (!inventory) {
+      return { ok: false, reason: 'no-inventory' };
+    }
+
+    this.looted = true;
+    const added = inventory.addBundle(this.rewards);
+    const summary = Object.entries(added)
+      .map(([k, v]) => `+${v} ${k.replace('_', ' ')}`)
+      .join(', ');
+
+    context.gathering?.spawnBurst(this.x, this.y, '#f6b352', 10);
+    context.gathering?.spawnPopup(this.x, this.y - 26, summary || 'Supplies Found!', '#f6b352');
+    context.audio?.play('craft');
+    context.events?.emit('level:supplyCollected', {
+      supplyId: this.supplyId,
+      label: this.label,
+      rewards: added,
+    });
+    context.showToast?.(`Found ${this.label}: ${summary}`);
+    return { ok: true, rewards: added };
+  }
+
+  update(dt) {
+    if (!this.looted) {
+      this.pulsePhase += dt * 3.4;
+    }
+  }
+
+  render(ctx) {
+    ctx.save();
+    ctx.translate(this.x, this.y);
+
+    // Subtle beacon halo for unsearched supplies
+    if (!this.looted) {
+      const glow = 0.24 + Math.sin(this.pulsePhase) * 0.12;
+      ctx.fillStyle = `rgba(246, 179, 82, ${glow.toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(0, 0, 24, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+    ctx.fillRect(-14, -10, 32, 24);
+
+    if (this.variant === 'pack') {
+      ctx.fillStyle = this.looted ? '#363b38' : '#566847';
+      ctx.strokeStyle = this.looted ? '#565d58' : '#96ab79';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-14, -12, 28, 24, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = this.looted ? '#4a4f4c' : '#d6a45b';
+      ctx.fillRect(-9, -4, 18, 4);
+      ctx.fillRect(-6, -12, 12, 5);
+    } else if (this.variant === 'chest') {
+      ctx.fillStyle = this.looted ? '#2d353e' : '#405366';
+      ctx.strokeStyle = this.looted ? '#4f5a66' : '#8cb8de';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-17, -13, 34, 26, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = this.looted ? '#444c54' : '#f6b352';
+      ctx.fillRect(-4, -3, 8, 6);
+    } else {
+      ctx.fillStyle = this.looted ? '#3b342c' : '#6b5134';
+      ctx.strokeStyle = this.looted ? '#594e43' : '#b38959';
+      ctx.lineWidth = 2;
+      ctx.fillRect(-16, -13, 32, 26);
+      ctx.strokeRect(-16, -13, 32, 26);
+      ctx.beginPath();
+      ctx.moveTo(-16, -13);
+      ctx.lineTo(16, 13);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+}

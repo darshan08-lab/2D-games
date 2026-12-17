@@ -88,6 +88,8 @@ export class SaveSystem {
       version: SAVE_VERSION,
       savedAt: Date.now(),
       difficultyId: scene.difficulty?.id ?? 'hard',
+      levelId: scene.levelId ?? 'wilderness',
+      levelState: scene.levelSystem ? scene.levelSystem.serialize() : null,
       player: {
         x: scene.player.x,
         y: scene.player.y,
@@ -260,6 +262,10 @@ export class SaveSystem {
         if (piece.pieceId === 'wooden_door') scene.interactables.push(piece);
       }
       scene.structural?.recalculate(scene.construction.placedPieces);
+    }
+
+    if (saveData.levelState && scene.levelSystem) {
+      scene.levelSystem.restore(saveData.levelState, scene.supplyCaches ?? []);
     }
 
     if (Array.isArray(saveData.craftedStructures)) {

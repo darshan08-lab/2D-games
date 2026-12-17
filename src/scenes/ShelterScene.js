@@ -2,6 +2,7 @@ import { BaseScene } from './BaseScene.js';
 import { EntityManager } from '../systems/EntityManager.js';
 import { Survivor } from '../entities/Survivor.js';
 import { WildernessWorld } from '../world/WildernessWorld.js';
+import { CampsiteWorld } from '../world/CampsiteWorld.js';
 import { InventorySystem } from '../systems/InventorySystem.js';
 import { GatheringSystem } from '../systems/GatheringSystem.js';
 import { CraftingSystem } from '../systems/CraftingSystem.js';
@@ -11,6 +12,7 @@ import { StormSystem } from '../systems/StormSystem.js';
 import { WeatherSystem } from '../systems/WeatherSystem.js';
 import { StormPhysicsSystem } from '../systems/StormPhysicsSystem.js';
 import { SurvivalSystem } from '../systems/SurvivalSystem.js';
+import { LevelSystem } from '../systems/LevelSystem.js';
 import { SettingsModal } from '../ui/SettingsModal.js';
 
 /**
@@ -33,6 +35,12 @@ export class ShelterScene extends BaseScene {
     this.stormPhysics = null;
     this.survival = null;
     this.difficulty = null;
+    this.levelId = 'wilderness';
+    this.levelConfig = null;
+    this.levelSystem = null;
+    this.worldBounds = null;
+    this.supplyCaches = [];
+    this._eventUnsubs = [];
     this._weatherManualMode = false;
     this.colliders = [];
     this.interactables = [];
@@ -85,9 +93,13 @@ export class ShelterScene extends BaseScene {
   }
 
   onEnter(params, context) {
+    for (const unsub of this._eventUnsubs) unsub?.();
+    this._eventUnsubs = [];
+
     this.entities.clear();
     this.colliders = [];
     this.interactables = [];
+    this.supplyCaches = [];
     this.showDebug = false;
     this.showCrafting = false;
     this.showInventory = false;
@@ -98,7 +110,17 @@ export class ShelterScene extends BaseScene {
     this.toastText = '';
     this.toastTimer = 0;
 
-    const worldBounds = context.config.worldBounds;
+    this.levelId =
+      params?.levelId ?? params?.saveData?.levelId ?? context.config.defaultLevel ?? 'wilderness';
+    this.levelConfig =
+      context.config.levels?.[this.levelId] ?? context.config.levels?.wilderness ?? null;
+
+    const worldBounds = this.levelConfig?.worldBounds ?? context.config.worldBounds;
+    this.worldBounds = worldBounds;
+    if (context.camera) {
+      context.camera.worldBounds = worldBounds;
+    }
+
     const playerCfg = context.config.player;
     const diffId = params?.difficultyId ?? context.config.defaultDifficulty ?? 'hard';
     this.difficulty =
@@ -125,10 +147,25 @@ export class ShelterScene extends BaseScene {
       context.config.buildingPieces,
       { ...context.config.construction, structural: this.structural }
     );
+
+    const isCampsite = this.levelId === 'abandoned_campsite';
+    const diffPrepScale =
+      diffId === 'easy' ? 1.25 : diffId === 'normal' ? 1.0 : 0.85;
+    const prepDur =
+      params?.preparationDuration ??
+      (isCampsite && this.levelConfig?.preparationDuration
+        ? Math.round(this.levelConfig.preparationDuration * diffPrepScale)
+        : this.difficulty.preparationDuration);
+    const stormDur =
+      params?.stormDuration ??
+      (isCampsite && this.levelConfig?.stormDuration
+        ? this.levelConfig.stormDuration
+        : this.difficulty.stormDuration);
+
     this.storm = new StormSystem(context.events, {
       ...context.config.storm,
-      preparationDuration: params?.preparationDuration ?? this.difficulty.preparationDuration,
-      stormDuration: params?.stormDuration ?? this.difficulty.stormDuration,
+      preparationDuration: prepDur,
+      stormDuration: stormDur,
     });
     this.weather = new WeatherSystem(context.events, context.config.weather, {
       viewportWidth: context.scaler?.logicalWidth ?? context.config.logicalWidth,
@@ -145,17 +182,36 @@ export class ShelterScene extends BaseScene {
     this._stormGustTimer = 22;
     this._lightningTimer = 7;
 
-    this.world = new WildernessWorld(worldBounds);
+    this.world = isCampsite
+      ? new CampsiteWorld(worldBounds)
+      : new WildernessWorld(worldBounds);
     const built = this.world.populate(this.entities);
     this.colliders = built.colliders;
     this.shelterBounds = built.shelterBounds;
+    this.supplyCaches = built.supplyCaches ?? [];
+
+    if (isCampsite) {
+      this.levelSystem = new LevelSystem(this.levelConfig, context.events);
+      if (context.events) {
+        this._eventUnsubs.push(
+          context.events.on('inventory:resourceAdded', ({ type, amount }) => {
+            this.levelSystem?.recordResource(type, amount);
+          }),
+          context.events.on('level:supplyCollected', ({ supplyId }) => {
+            this.levelSystem?.recordSupply(supplyId);
+          })
+        );
+      }
+    } else {
+      this.levelSystem = null;
+    }
 
     this.stormPhysics = new StormPhysicsSystem(this.structural, context.events, {
       intensityMultiplier: this.difficulty.stormIntensityMultiplier,
     });
     this.stormPhysics.initEnvironment(built.ponds, this.world.mudZones);
 
-    this._buildInteractables(built.resourceNodes);
+    this._buildInteractables(built.resourceNodes, this.supplyCaches);
     this.gathering.setNodes(built.resourceNodes);
 
     const pad = playerCfg?.radius ?? 15;
@@ -166,16 +222,22 @@ export class ShelterScene extends BaseScene {
       maxY: worldBounds.height - pad - 6,
     };
 
-    this.player = this.entities.add(
-      new Survivor(
-        this.shelterBounds.x + this.shelterBounds.width / 2,
-        this.shelterBounds.y + this.shelterBounds.height / 2 + 24,
-        {
-          walkBounds,
-          colliders: this.colliders,
-          playerConfig: playerCfg,
+    const spawnPos = this.shelterBounds
+      ? {
+          x: this.shelterBounds.x + this.shelterBounds.width / 2,
+          y: this.shelterBounds.y + this.shelterBounds.height / 2 + 24,
         }
-      )
+      : {
+          x: this.world.campsiteCenter?.x ?? worldBounds.width / 2,
+          y: (this.world.campsiteCenter?.y ?? worldBounds.height / 2) + 24,
+        };
+
+    this.player = this.entities.add(
+      new Survivor(spawnPos.x, spawnPos.y, {
+        walkBounds,
+        colliders: this.colliders,
+        playerConfig: playerCfg,
+      })
     );
 
     this._applySettings(context);
@@ -183,6 +245,8 @@ export class ShelterScene extends BaseScene {
     if (params?.saveData && context.saveSystem) {
       context.saveSystem.applyToScene(this, params.saveData, context.config);
       this._showToast('Saved Game Loaded!');
+    } else if (isCampsite) {
+      this._showToast('Level 1: Gather wood/stone/leaves, find supplies & build shelter!');
     }
     context.camera.centerOn(this.player.x, this.player.y);
     this.construction.aimInFrontOfPlayer(this.player);
@@ -196,10 +260,13 @@ export class ShelterScene extends BaseScene {
   }
 
   onExit(context) {
+    for (const unsub of this._eventUnsubs) unsub?.();
+    this._eventUnsubs = [];
     this.settingsModal.close();
     this.entities.clear();
     this.colliders = [];
     this.interactables = [];
+    this.supplyCaches = [];
     this.gathering?.cancelActiveTask();
     this.gathering = null;
     this.crafting = null;
@@ -210,9 +277,15 @@ export class ShelterScene extends BaseScene {
     this.stormPhysics = null;
     this.survival = null;
     this.difficulty = null;
+    this.levelSystem = null;
+    this.levelConfig = null;
+    this.worldBounds = null;
     this.inventory = null;
     this.world = null;
     this.player = null;
+    if (context?.camera && context?.config?.worldBounds) {
+      context.camera.worldBounds = context.config.worldBounds;
+    }
     if (context.loop.isPaused) {
       context.loop.resume();
     }
@@ -268,12 +341,20 @@ export class ShelterScene extends BaseScene {
         context.audio?.play('ui_click');
         loop.resume();
         this.storm?.resume();
-        scenes.switchTo('shelter', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.35);
+        scenes.switchTo(
+          'shelter',
+          { difficultyId: this.difficulty?.id ?? 'hard', levelId: this.levelId },
+          0.35
+        );
       } else if (this._hitRect(lx, ly, this._pauseHitboxes.menu)) {
         context.audio?.play('ui_click');
         loop.resume();
         this.storm?.resume();
-        scenes.switchTo('title', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.4);
+        scenes.switchTo(
+          'title',
+          { difficultyId: this.difficulty?.id ?? 'hard', levelId: this.levelId },
+          0.4
+        );
       }
     }
   }
@@ -286,14 +367,30 @@ export class ShelterScene extends BaseScene {
     // Game Over screen handling
     if (this.survival && !this.survival.isAlive) {
       if (input.wasKeyPressed('Enter') || input.wasKeyPressed('Space')) {
-        scenes.switchTo('shelter', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.35);
+        scenes.switchTo(
+          'shelter',
+          { difficultyId: this.difficulty?.id ?? 'hard', levelId: this.levelId },
+          0.35
+        );
       } else if (input.wasKeyPressed('KeyM')) {
-        scenes.switchTo('title', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.4);
+        scenes.switchTo(
+          'title',
+          { difficultyId: this.difficulty?.id ?? 'hard', levelId: this.levelId },
+          0.4
+        );
       } else if (input.pointer.wasPressed) {
         if (this._hitRect(input.pointer.x, input.pointer.y, this._endHitboxes.primary)) {
-          scenes.switchTo('shelter', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.35);
+          scenes.switchTo(
+            'shelter',
+            { difficultyId: this.difficulty?.id ?? 'hard', levelId: this.levelId },
+            0.35
+          );
         } else if (this._hitRect(input.pointer.x, input.pointer.y, this._endHitboxes.secondary)) {
-          scenes.switchTo('title', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.4);
+          scenes.switchTo(
+            'title',
+            { difficultyId: this.difficulty?.id ?? 'hard', levelId: this.levelId },
+            0.4
+          );
         }
       }
       return;
@@ -302,11 +399,19 @@ export class ShelterScene extends BaseScene {
     // Victory screen handling when storm ends cleanly
     if (this.storm?.phase === 'ended' && !this._victoryDismissed) {
       if (input.wasKeyPressed('Enter') || input.wasKeyPressed('Space')) {
-        scenes.switchTo('shelter', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.35);
+        scenes.switchTo(
+          'shelter',
+          { difficultyId: this.difficulty?.id ?? 'hard', levelId: this.levelId },
+          0.35
+        );
         return;
       }
       if (input.wasKeyPressed('KeyM')) {
-        scenes.switchTo('title', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.4);
+        scenes.switchTo(
+          'title',
+          { difficultyId: this.difficulty?.id ?? 'hard', levelId: this.levelId },
+          0.4
+        );
         return;
       }
       if (input.pointer.wasPressed) {
@@ -319,11 +424,19 @@ export class ShelterScene extends BaseScene {
           return;
         }
         if (this._hitRect(lx, ly, this._endHitboxes.secondary)) {
-          scenes.switchTo('shelter', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.35);
+          scenes.switchTo(
+            'shelter',
+            { difficultyId: this.difficulty?.id ?? 'hard', levelId: this.levelId },
+            0.35
+          );
           return;
         }
         if (this._hitRect(lx, ly, this._endHitboxes.tertiary)) {
-          scenes.switchTo('title', { difficultyId: this.difficulty?.id ?? 'hard' }, 0.4);
+          scenes.switchTo(
+            'title',
+            { difficultyId: this.difficulty?.id ?? 'hard', levelId: this.levelId },
+            0.4
+          );
           return;
         }
       }
@@ -625,6 +738,17 @@ export class ShelterScene extends BaseScene {
     }
     this.gathering?.update(dt, simContext);
 
+    if (this.levelSystem) {
+      const levelStatus = this.levelSystem.getStatus(
+        this.construction?.placedPieces ?? [],
+        this.storm?.phase ?? 'preparation'
+      );
+      if (levelStatus.newlyCompleted.length > 0 && this.storm?.phase !== 'ended') {
+        const doneObj = levelStatus.newlyCompleted[0];
+        this._showToast(`Objective Complete: ${doneObj.label}!`);
+      }
+    }
+
     context.audio?.updateAmbience({
       windSpeed: this.weather?.current?.windSpeed ?? 45,
       rainIntensity: this.weather?.current?.rainIntensity ?? 0,
@@ -678,7 +802,7 @@ export class ShelterScene extends BaseScene {
         ...context,
         player: this.player,
         colliders: this.colliders,
-        worldBounds: context.config.worldBounds,
+        worldBounds: this.worldBounds ?? context.config.worldBounds,
       });
     }
 
@@ -782,7 +906,7 @@ export class ShelterScene extends BaseScene {
         colliders: this.colliders,
         interactables: this.interactables,
         structural: this.structural,
-        worldBounds: context.config.worldBounds,
+        worldBounds: this.worldBounds ?? context.config.worldBounds,
       }
     );
     if (res.ok) {
@@ -994,7 +1118,12 @@ export class ShelterScene extends BaseScene {
     }
   }
 
-  _buildInteractables(resourceNodes = []) {
+  _buildInteractables(resourceNodes = [], supplyCaches = []) {
+    if (!this.shelterBounds) {
+      this.interactables = [...supplyCaches, ...resourceNodes];
+      return;
+    }
+
     const b = this.shelterBounds;
     const rc = this.world.rangerCabinBounds;
     const fg = this.world.fuelGarageBounds;
@@ -1069,6 +1198,7 @@ export class ShelterScene extends BaseScene {
           );
         },
       },
+      ...supplyCaches,
       ...resourceNodes,
     ];
   }
@@ -1100,7 +1230,8 @@ export class ShelterScene extends BaseScene {
   }
 
   _renderRelayBeacon(ctx, palette) {
-    const rr = this.world.relayRuinsBounds;
+    const rr = this.world?.relayRuinsBounds;
+    if (!rr) return;
     const bx = rr.x + rr.width / 2;
     const by = rr.y + rr.height / 2;
 
@@ -1127,6 +1258,7 @@ export class ShelterScene extends BaseScene {
 
   _renderShelterInterior(ctx, palette) {
     const b = this.shelterBounds;
+    if (!b) return;
 
     ctx.fillStyle = palette.shelterFloor;
     ctx.fillRect(b.x, b.y, b.width, b.height);
@@ -1222,8 +1354,12 @@ export class ShelterScene extends BaseScene {
     if (!target || this.construction?.buildMode) return;
     if (this.gathering?.activeTask?.node === target) return;
 
-    let prompt = `[E] ${target.label}`;
-    let borderColor = palette.success;
+    let prompt = target.supplyId
+      ? target.looted
+        ? `${target.label} (Searched)`
+        : `[E] Search ${target.label}`
+      : `[E] ${target.label}`;
+    let borderColor = target.looted ? palette.textMuted : palette.success;
 
     if (target.isResourceNode && this.gathering) {
       const check = this.gathering.canGather(target);
@@ -2054,11 +2190,13 @@ export class ShelterScene extends BaseScene {
 
       const buildings = [
         { rect: this.world.shelterBounds, color: '#4f7396' },
+        { rect: this.world.buildSiteBounds, color: '#3b6b54' },
         { rect: this.world.rangerCabinBounds, color: '#705540' },
         { rect: this.world.fuelGarageBounds, color: '#586e85' },
         { rect: this.world.relayRuinsBounds, color: '#4d6175' },
       ];
       for (const b of buildings) {
+        if (!b.rect) continue;
         ctx.fillStyle = b.color;
         ctx.fillRect(
           mx + b.rect.x * sx,
@@ -2066,6 +2204,16 @@ export class ShelterScene extends BaseScene {
           Math.max(3, b.rect.width * sx),
           Math.max(3, b.rect.height * sy)
         );
+      }
+
+      if (this.supplyCaches.length > 0) {
+        ctx.fillStyle = '#f6b352';
+        for (const sc of this.supplyCaches) {
+          if (sc.looted) continue;
+          ctx.beginPath();
+          ctx.arc(mx + sc.x * sx, my + sc.y * sy, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
 
       const cam = context.camera;
@@ -2138,11 +2286,52 @@ export class ShelterScene extends BaseScene {
       } else {
         this._repairButtonRect = null;
       }
+      nextY += summary.damagedCount > 0 ? 100 : 64;
     } else {
       this._repairButtonRect = null;
     }
 
+    if (this.levelSystem) {
+      this._renderLevelObjectivesCard(ctx, mx, nextY, mapW, palette);
+    }
+
     ctx.restore();
+  }
+
+  _renderLevelObjectivesCard(ctx, x, y, width, palette) {
+    const status = this.levelSystem.getStatus(
+      this.construction?.placedPieces ?? [],
+      this.storm?.phase ?? 'preparation'
+    );
+    const cardH = 30 + status.objectives.length * 30;
+
+    ctx.fillStyle = 'rgba(8, 14, 22, 0.86)';
+    ctx.strokeStyle = status.allComplete ? palette.success : 'rgba(246, 179, 82, 0.45)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(x, y, width, cardH, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = palette.warmLantern;
+    ctx.font = '700 10.5px Consolas, monospace';
+    ctx.fillText(
+      `LVL 1 OBJECTIVES (${status.completedCount}/${status.totalCount})`,
+      x + 10,
+      y + 18,
+      width - 16
+    );
+
+    status.objectives.forEach((obj, idx) => {
+      const oy = y + 36 + idx * 30;
+      ctx.fillStyle = obj.done ? palette.success : palette.textPrimary;
+      ctx.font = '600 10.5px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(`${obj.done ? '[✓]' : '[ ]'} ${obj.label}`, x + 10, oy, width - 18);
+
+      ctx.fillStyle = obj.done ? palette.success : palette.textMuted;
+      ctx.font = '500 9.5px Consolas, monospace';
+      ctx.fillText(obj.progress, x + 22, oy + 12, width - 28);
+    });
   }
 
   _renderInventoryModal(ctx, w, h, palette, context) {
@@ -2458,8 +2647,14 @@ export class ShelterScene extends BaseScene {
 
   _renderVictoryOverlay(ctx, w, h, palette, context) {
     const pointer = context?.input?.pointer;
+    const levelStatus = this.levelSystem
+      ? this.levelSystem.getStatus(
+          this.construction?.placedPieces ?? [],
+          this.storm?.phase ?? 'ended'
+        )
+      : null;
     const panelW = Math.min(480, w - 28);
-    const panelH = 330;
+    const panelH = levelStatus ? 410 : 330;
     const px = w / 2 - panelW / 2;
     const py = h / 2 - panelH / 2;
     const summary = this.structural?.getSummary(this.construction?.placedPieces ?? []);
@@ -2477,26 +2672,55 @@ export class ShelterScene extends BaseScene {
     ctx.stroke();
 
     ctx.textAlign = 'center';
-    ctx.fillStyle = palette.success;
+    ctx.fillStyle = levelStatus?.allComplete ? palette.warmLantern : palette.success;
     ctx.font = '700 12px Consolas, monospace';
-    ctx.fillText(`${this.difficulty?.label ?? 'HARD'} DIFFICULTY CLEARED`, w / 2, py + 32);
+    ctx.fillText(
+      levelStatus
+        ? `${this.levelConfig?.title?.toUpperCase() ?? 'LEVEL 1'} • ${levelStatus.allComplete ? 'FULL CLEAR' : `${levelStatus.completedCount}/${levelStatus.totalCount} OBJECTIVES`}`
+        : `${this.difficulty?.label ?? 'HARD'} DIFFICULTY CLEARED`,
+      w / 2,
+      py + 32,
+      panelW - 28
+    );
 
     ctx.fillStyle = palette.textPrimary;
-    ctx.font = '700 30px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('STORM SURVIVED!', w / 2, py + 66, panelW - 32);
+    ctx.font = '700 28px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(
+      levelStatus ? 'LEVEL 1 COMPLETE!' : 'STORM SURVIVED!',
+      w / 2,
+      py + 66,
+      panelW - 32
+    );
 
     ctx.fillStyle = palette.textMuted;
     ctx.font = '500 13px Consolas, monospace';
     ctx.fillText(
       `Health: ${Math.round(this.survival?.health ?? 100)}%   |   Shelter: ${summary?.totalPieces ?? 0} pcs (${summary?.averageHealthPct ?? 100}% HP)`,
       w / 2,
-      py + 104,
+      py + 100,
       panelW - 32
     );
 
-    const primary = { x: px + 40, y: py + 136, w: panelW - 80, h: 42 };
-    const secondary = { x: px + 40, y: py + 188, w: panelW - 80, h: 42 };
-    const tertiary = { x: px + 40, y: py + 240, w: panelW - 80, h: 42 };
+    let btnStartY = py + 136;
+    if (levelStatus) {
+      ctx.textAlign = 'left';
+      levelStatus.objectives.forEach((obj, i) => {
+        const oy = py + 128 + i * 22;
+        ctx.fillStyle = obj.done ? palette.success : palette.textMuted;
+        ctx.font = '600 12px Consolas, monospace';
+        ctx.fillText(
+          `${obj.done ? '[OK]' : '[--]'} ${obj.label}: ${obj.progress}`,
+          px + 40,
+          oy,
+          panelW - 80
+        );
+      });
+      btnStartY = py + 228;
+    }
+
+    const primary = { x: px + 40, y: btnStartY, w: panelW - 80, h: 42 };
+    const secondary = { x: px + 40, y: btnStartY + 52, w: panelW - 80, h: 42 };
+    const tertiary = { x: px + 40, y: btnStartY + 104, w: panelW - 80, h: 42 };
     this._endHitboxes = { primary, secondary, tertiary };
 
     this._renderMiniActionPill(
@@ -2509,7 +2733,7 @@ export class ShelterScene extends BaseScene {
     this._renderMiniActionPill(
       ctx,
       secondary,
-      'PLAY AGAIN [ENTER]',
+      levelStatus ? 'REPLAY LEVEL 1 [ENTER]' : 'PLAY AGAIN [ENTER]',
       palette.accentCyan,
       pointer?.inside && this._hitRect(pointer.x, pointer.y, secondary)
     );

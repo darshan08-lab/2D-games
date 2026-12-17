@@ -14,7 +14,9 @@ import { Camera2D } from '../src/systems/Camera2D.js';
 import { CollisionSystem } from '../src/systems/CollisionSystem.js';
 import { VirtualJoystick } from '../src/systems/VirtualJoystick.js';
 import { WildernessWorld } from '../src/world/WildernessWorld.js';
+import { CampsiteWorld } from '../src/world/CampsiteWorld.js';
 import { InventorySystem } from '../src/systems/InventorySystem.js';
+import { LevelSystem } from '../src/systems/LevelSystem.js';
 import { GatheringSystem } from '../src/systems/GatheringSystem.js';
 import { CraftingSystem } from '../src/systems/CraftingSystem.js';
 import { ConstructionSystem } from '../src/systems/ConstructionSystem.js';
@@ -2360,4 +2362,204 @@ test('Final QA: End-to-end gameplay cycle, portrait responsiveness, Victory Free
     const normalized = rel === './' ? 'index.html' : rel.slice(2);
     assert.ok(fs.existsSync(path.join(rootDir, normalized)), `Missing sw.js precache file: ${rel}`);
   }
+});
+
+test('Phase 16: CampsiteWorld & Level 1 The Abandoned Campsite full playable progression and completion', () => {
+  // 1. Standalone CampsiteWorld check
+  const world = new CampsiteWorld({ width: 2200, height: 1600 });
+  const em = new EntityManager();
+  const built = world.populate(em);
+  assert.equal(built.shelterBounds, null);
+  assert.ok(built.buildSiteBounds);
+  assert.equal(built.supplyCaches.length, 4);
+  assert.ok(em.queryByTag('tree').length >= 30);
+  assert.ok(em.queryByTag('rock').length >= 15);
+  assert.ok(em.queryByTag('bush').length >= 20);
+  assert.equal(world.getZoneAt(1100, 900), 'Shelter Clearing');
+  assert.equal(world.getZoneAt(520, 1160), 'Campsite Creek');
+
+  // Ensure build site clearing is walkable without tree/rock obstacles blocking placement
+  const buildBlock = CollisionSystem.resolveMovement(1100, 920, 15, built.colliders, {
+    minX: 0,
+    maxX: 2200,
+    minY: 0,
+    maxY: 1600,
+  });
+  assert.equal(buildBlock.collided, false);
+
+  // 2. Full TitleScene -> Level 1 launch -> Gather -> Abandoned Supplies -> Craft -> Build -> Storm -> Completion
+  const storeMap = new Map();
+  const mockStorage = {
+    getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
+    setItem: (k, v) => storeMap.set(k, String(v)),
+    removeItem: (k) => storeMap.delete(k),
+  };
+
+  const ctx = createMockCanvasContext();
+  const listeners = {};
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    getContext: () => ctx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    removeEventListener: () => {},
+    setPointerCapture: () => {},
+    releasePointerCapture: () => {},
+    focus: () => {},
+  };
+
+  let nowMs = 0;
+  const game = new Game({
+    canvas,
+    container: { getBoundingClientRect: () => ({ width: 1280, height: 720 }) },
+    win: {
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    doc: null,
+    raf: () => 1,
+    cancelRaf: () => {},
+    now: () => nowMs,
+  });
+  game.saveSystem = new SaveSystem(game.events, mockStorage);
+  game.context.saveSystem = game.saveSystem;
+
+  game.start();
+  nowMs += 16;
+  game.loop.step(nowMs);
+  assert.equal(game.scenes.currentName, 'title');
+
+  const title = game.scenes.currentScene;
+  assert.equal(title.levelRects.length, 2);
+  // Click LVL 1: CAMPSITE pill & ENTER SHELTER
+  const lvl1Btn = title.levelRects[1];
+  listeners.pointerdown?.({
+    clientX: lvl1Btn.x + 10,
+    clientY: lvl1Btn.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  assert.equal(title.selectedLevel, 'abandoned_campsite');
+
+  listeners.pointerdown?.({
+    clientX: title.buttonRect.x + 10,
+    clientY: title.buttonRect.y + 10,
+    pointerType: 'mouse',
+    pointerId: 1,
+    button: 0,
+  });
+  nowMs += 16;
+  game.loop.step(nowMs);
+  listeners.pointerup?.({ clientX: 0, clientY: 0, pointerType: 'mouse', pointerId: 1, button: 0 });
+  for (let i = 0; i < 20; i += 1) {
+    nowMs += 30;
+    game.loop.step(nowMs);
+  }
+  assert.equal(game.scenes.currentName, 'shelter');
+
+  const scene = game.scenes.currentScene;
+  assert.equal(scene.levelId, 'abandoned_campsite');
+  assert.equal(scene.shelterBounds, null);
+  assert.equal(game.camera.worldBounds.width, 2200);
+  assert.equal(game.camera.worldBounds.height, 1600);
+  assert.ok(scene.levelSystem instanceof LevelSystem);
+
+  // Collect Wood, Stone, Leaves into inventory (triggers LevelSystem resource tracking)
+  scene.inventory.addResource('wood', 8);
+  scene.inventory.addResource('stone', 4);
+  scene.inventory.addResource('leaves', 6);
+
+  // Search 3 abandoned supply caches around the campsite via KeyE interaction
+  for (let i = 0; i < 3; i += 1) {
+    const cache = scene.supplyCaches[i];
+    scene.player.x = cache.x - 24;
+    scene.player.y = cache.y;
+    nowMs += 16;
+    game.loop.step(nowMs);
+    game.input.pressKey('KeyE');
+    nowMs += 16;
+    game.loop.step(nowMs);
+    game.input.releaseKey('KeyE');
+    assert.equal(cache.looted, true);
+  }
+
+  // Craft planks and build basic shelter (1 foundation + 2 walls + 1 roof panel) on clearing
+  const craftCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+  };
+  scene.crafting.craft('wooden_planks', craftCtx);
+  scene.crafting.craft('wooden_planks', craftCtx);
+
+  const cellA = scene.construction.snapToGrid(1050, 900);
+  const cellB = { gridX: cellA.gridX + 1, gridY: cellA.gridY };
+  const buildCtx = {
+    player: scene.player,
+    entities: scene.entities,
+    colliders: scene.colliders,
+    interactables: scene.interactables,
+    structural: scene.structural,
+    worldBounds: scene.worldBounds,
+  };
+  scene.player.x = 1100;
+  scene.player.y = 820;
+  assert.equal(scene.construction.placePiece('wooden_foundation', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('wooden_wall', cellB.gridX, cellB.gridY, 0, buildCtx).ok, true);
+  assert.equal(scene.construction.placePiece('roof_panel', cellA.gridX, cellA.gridY, 0, buildCtx).ok, true);
+
+  // Verify SaveSystem persists Level 1 ID & looted caches
+  const saveRes = game.saveSystem.saveScene(scene);
+  assert.equal(saveRes.ok, true);
+  assert.equal(saveRes.payload.levelId, 'abandoned_campsite');
+  assert.equal(saveRes.payload.levelState.lootedSupplyIds.length, 3);
+
+  // Trigger storm, verify storm damage hits built structure, then finish storm -> Level 1 Completion Screen
+  scene.storm.remainingSeconds = 0.1;
+  for (let i = 0; i < 6; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'active');
+
+  // Stand under built roof -> sheltered in Level 1
+  const roof = scene.construction.placedPieces.find((p) => p.pieceId === 'roof_panel');
+  scene.player.x = roof.x;
+  scene.player.y = roof.y;
+  assert.equal(
+    scene.storm.isPlayerSheltered(scene.player, scene.shelterBounds, scene.construction.placedPieces).sheltered,
+    true
+  );
+
+  // Advance storm physics long enough for basic storm gusts to chip shelter health slightly
+  for (let i = 0; i < 60; i += 1) {
+    nowMs += 50;
+    game.loop.step(nowMs);
+  }
+  const anyDamaged = scene.construction.placedPieces.some((p) => p.health < p.maxHealth);
+  assert.equal(anyDamaged, true);
+
+  // Finish storm countdown -> Level 1 Completion Screen with all 4 objectives complete
+  scene.storm.stormRemainingSeconds = 0.1;
+  for (let i = 0; i < 6; i += 1) {
+    nowMs += 40;
+    game.loop.step(nowMs);
+  }
+  assert.equal(scene.storm.phase, 'ended');
+  const finalStatus = scene.levelSystem.getStatus(scene.construction.placedPieces, scene.storm.phase);
+  assert.equal(finalStatus.allComplete, true);
+  assert.equal(finalStatus.completedCount, 4);
+
+  game.destroy();
 });

@@ -4,6 +4,7 @@ import { WeatherParticle } from '../entities/WeatherParticle.js';
 import { SettingsModal } from '../ui/SettingsModal.js';
 
 const DIFFICULTY_ORDER = ['easy', 'normal', 'hard'];
+const LEVEL_ORDER = ['wilderness', 'abandoned_campsite'];
 
 /**
  * Polished Main Menu screen for Storm Shelter featuring Easy/Normal/Hard
@@ -25,7 +26,9 @@ export class TitleScene extends BaseScene {
     this.continueRect = null;
     this.settingsButtonRect = { x: 540, y: 540, width: 200, height: 42 };
     this.selectedDifficulty = 'hard';
+    this.selectedLevel = 'wilderness';
     this.diffRects = [];
+    this.levelRects = [];
     this._savedRun = null;
   }
 
@@ -37,6 +40,8 @@ export class TitleScene extends BaseScene {
     this._savedRun = context.saveSystem?.loadRaw() ?? null;
     this.selectedDifficulty =
       params?.difficultyId ?? context.config.defaultDifficulty ?? 'hard';
+    this.selectedLevel =
+      params?.levelId ?? context.config.defaultLevel ?? 'wilderness';
     this.entities.clear();
 
     const width = context.config.logicalWidth;
@@ -84,6 +89,11 @@ export class TitleScene extends BaseScene {
       return;
     }
 
+    if (context.input.wasKeyPressed('Tab')) {
+      const idx = LEVEL_ORDER.indexOf(this.selectedLevel);
+      this.selectedLevel = LEVEL_ORDER[(idx + 1) % LEVEL_ORDER.length];
+    }
+
     // Keyboard difficulty switching (1/2/3 or Left/Right)
     if (context.input.wasKeyPressed('Digit1')) this.selectedDifficulty = 'easy';
     else if (context.input.wasKeyPressed('Digit2')) this.selectedDifficulty = 'normal';
@@ -126,10 +136,27 @@ export class TitleScene extends BaseScene {
         context.audio?.play('ui_click');
         context.scenes.switchTo(
           'shelter',
-          { difficultyId: this._savedRun.difficultyId, saveData: this._savedRun },
+          {
+            difficultyId: this._savedRun.difficultyId,
+            levelId: this._savedRun.levelId ?? 'wilderness',
+            saveData: this._savedRun,
+          },
           0.45
         );
         return;
+      }
+
+      for (const lr of this.levelRects) {
+        if (
+          pointer.x >= lr.x &&
+          pointer.x <= lr.x + lr.w &&
+          pointer.y >= lr.y &&
+          pointer.y <= lr.y + lr.h
+        ) {
+          context.audio?.play('ui_click');
+          this.selectedLevel = lr.id;
+          return;
+        }
       }
 
       if (this.settingsHovered) {
@@ -159,7 +186,11 @@ export class TitleScene extends BaseScene {
 
     if (launchTriggered) {
       context.audio?.play('ui_click');
-      context.scenes.switchTo('shelter', { difficultyId: this.selectedDifficulty }, 0.45);
+      context.scenes.switchTo(
+        'shelter',
+        { difficultyId: this.selectedDifficulty, levelId: this.selectedLevel },
+        0.45
+      );
     }
   }
 
@@ -245,29 +276,74 @@ export class TitleScene extends BaseScene {
 
     ctx.fillStyle = palette.accentCyan;
     ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText(context.config.phaseLabel, w / 2, 136);
+    ctx.fillText(context.config.phaseLabel, w / 2, 92, w - 28);
 
     ctx.fillStyle = palette.textPrimary;
-    const titlePx = Math.min(64, Math.max(36, Math.round(w * 0.105)));
+    const titlePx = Math.min(60, Math.max(34, Math.round(w * 0.1)));
     ctx.font = `700 ${titlePx}px "Segoe UI", system-ui, sans-serif`;
-    ctx.fillText('STORM SHELTER', w / 2, 202, w - 32);
+    ctx.fillText('STORM SHELTER', w / 2, 148, w - 32);
 
     ctx.fillStyle = palette.textMuted;
-    ctx.font = '400 17px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('Gather. Craft. Build. Survive the tempest.', w / 2, 238, w - 36);
+    ctx.font = '400 16px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText('Gather. Craft. Build. Survive the tempest.', w / 2, 178, w - 36);
+
+    // Mode / Level selector pills
+    const levels = context.config.levels ?? {};
+    const lvlGap = w < 520 ? 8 : 14;
+    const lvlW = Math.min(188, Math.floor((w - 32 - lvlGap) / 2));
+    const lvlH = 38;
+    const lvlTotalW = LEVEL_ORDER.length * lvlW + (LEVEL_ORDER.length - 1) * lvlGap;
+    const lvlStartX = w / 2 - lvlTotalW / 2;
+    const lvlY = 214;
+
+    ctx.fillStyle = palette.textMuted;
+    ctx.font = '600 11px Consolas, monospace';
+    ctx.fillText('SELECT MODE / LEVEL [TAB]', w / 2, lvlY - 10);
+
+    this.levelRects = [];
+    LEVEL_ORDER.forEach((id, idx) => {
+      const lcfg = levels[id];
+      if (!lcfg) return;
+      const lx = lvlStartX + idx * (lvlW + lvlGap);
+      const selected = this.selectedLevel === id;
+      const hovered =
+        pointer.inside &&
+        pointer.x >= lx &&
+        pointer.x <= lx + lvlW &&
+        pointer.y >= lvlY &&
+        pointer.y <= lvlY + lvlH;
+      this.levelRects.push({ id, x: lx, y: lvlY, w: lvlW, h: lvlH });
+
+      const accent = id === 'abandoned_campsite' ? palette.warmLantern : palette.accentCyan;
+      ctx.fillStyle = selected
+        ? 'rgba(28, 48, 74, 0.96)'
+        : hovered
+          ? 'rgba(20, 34, 52, 0.9)'
+          : 'rgba(12, 20, 34, 0.78)';
+      ctx.strokeStyle = selected ? accent : hovered ? palette.accentCyan : 'rgba(142, 165, 192, 0.32)';
+      ctx.lineWidth = selected ? 2.2 : 1.2;
+      ctx.beginPath();
+      ctx.roundRect(lx, lvlY, lvlW, lvlH, 8);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = selected ? accent : palette.textPrimary;
+      ctx.font = '700 12.5px Consolas, monospace';
+      ctx.fillText(lcfg.label, lx + lvlW / 2, lvlY + 24, lvlW - 12);
+    });
 
     // Difficulty selector cards (Easy / Normal / Hard)
     const diffs = context.config.difficulties;
     const gap = w < 520 ? 8 : 14;
     const pillW = Math.min(134, Math.floor((w - 32 - gap * 2) / 3));
-    const pillH = 44;
+    const pillH = 40;
     const totalW = DIFFICULTY_ORDER.length * pillW + (DIFFICULTY_ORDER.length - 1) * gap;
     const startX = w / 2 - totalW / 2;
-    const pillY = 318;
+    const pillY = 288;
 
     ctx.fillStyle = palette.textMuted;
-    ctx.font = '600 11.5px Consolas, monospace';
-    ctx.fillText('SELECT DIFFICULTY [1-3 / ARROWS]', w / 2, pillY - 14);
+    ctx.font = '600 11px Consolas, monospace';
+    ctx.fillText('SELECT DIFFICULTY [1-3 / ARROWS]', w / 2, pillY - 12);
 
     this.diffRects = [];
     DIFFICULTY_ORDER.forEach((id, idx) => {
@@ -298,21 +374,21 @@ export class TitleScene extends BaseScene {
       ctx.stroke();
 
       ctx.fillStyle = selected ? accent : palette.textPrimary;
-      ctx.font = '700 13.5px Consolas, monospace';
-      ctx.fillText(cfg.label, px + pillW / 2, pillY + 27);
+      ctx.font = '700 13px Consolas, monospace';
+      ctx.fillText(cfg.label, px + pillW / 2, pillY + 25);
     });
 
     const activeDiff = diffs[this.selectedDifficulty] ?? diffs.hard;
     ctx.fillStyle = palette.textPrimary;
-    ctx.font = '500 13.5px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText(activeDiff.summary, w / 2, pillY + 72, w - 28);
+    ctx.font = '500 13px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(activeDiff.summary, w / 2, pillY + 62, w - 28);
 
     // Primary CTA: ENTER SHELTER (plus CONTINUE when a save exists)
     const btnW = Math.min(320, w - 60);
-    let nextCtaY = pillY + 104;
+    let nextCtaY = pillY + 86;
 
     if (this._savedRun) {
-      const cBtn = { x: w / 2 - btnW / 2, y: nextCtaY, width: btnW, height: 48 };
+      const cBtn = { x: w / 2 - btnW / 2, y: nextCtaY, width: btnW, height: 46 };
       this.continueRect = cBtn;
       ctx.fillStyle = this.continueHovered ? '#235943' : '#184030';
       ctx.strokeStyle = this.continueHovered ? palette.success : '#489974';
@@ -323,15 +399,16 @@ export class TitleScene extends BaseScene {
       ctx.stroke();
 
       ctx.fillStyle = palette.textPrimary;
-      ctx.font = '700 15px "Segoe UI", system-ui, sans-serif';
+      ctx.font = '700 14.5px "Segoe UI", system-ui, sans-serif';
       const diffLbl = String(this._savedRun.difficultyId ?? 'hard').toUpperCase();
-      ctx.fillText(`CONTINUE (${diffLbl})`, w / 2, cBtn.y + 30);
-      nextCtaY += 58;
+      const lvlLbl = this._savedRun.levelId === 'abandoned_campsite' ? 'LVL 1 ' : '';
+      ctx.fillText(`CONTINUE (${lvlLbl}${diffLbl})`, w / 2, cBtn.y + 29);
+      nextCtaY += 54;
     } else {
       this.continueRect = null;
     }
 
-    const btn = { x: w / 2 - btnW / 2, y: nextCtaY, width: btnW, height: 50 };
+    const btn = { x: w / 2 - btnW / 2, y: nextCtaY, width: btnW, height: 48 };
     this.buttonRect = btn;
     const ctaPulse = this.buttonHovered ? 1.02 : 1;
     ctx.save();

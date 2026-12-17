@@ -3,7 +3,7 @@
  */
 export const GAME_CONFIG = Object.freeze({
   title: 'Storm Shelter',
-  phaseLabel: 'PHASE 12 — SURVIVAL & DIFFICULTY SYSTEM',
+  phaseLabel: 'PHASE 16 — LEVEL 1: THE ABANDONED CAMPSITE',
   logicalWidth: 1280,
   logicalHeight: 720,
   maxDpr: 2,
@@ -12,6 +12,34 @@ export const GAME_CONFIG = Object.freeze({
   worldBounds: {
     width: 3200,
     height: 2200,
+  },
+  defaultLevel: 'wilderness',
+  levels: {
+    wilderness: {
+      id: 'wilderness',
+      label: 'WILDERNESS',
+      title: 'Open Wilderness Survival',
+      worldBounds: { width: 3200, height: 2200 },
+      summary: 'Full 3200x2200 wilderness with shelter base, ruins, ponds & dynamic storms.',
+    },
+    abandoned_campsite: {
+      id: 'abandoned_campsite',
+      label: 'LVL 1: CAMPSITE',
+      title: 'Level 1: The Abandoned Campsite',
+      worldBounds: { width: 2200, height: 1600 },
+      preparationDuration: 120,
+      stormDuration: 45,
+      objectives: {
+        wood: 6,
+        stone: 4,
+        leaves: 6,
+        supplies: 3,
+        totalSupplies: 4,
+        shelterBarriers: 2,
+        shelterRoofs: 1,
+      },
+      summary: 'Level 1: Collect wood, stones & leaves, find abandoned supplies, and build shelter before the storm.',
+    },
   },
   defaultDifficulty: 'hard',
   difficulties: {
